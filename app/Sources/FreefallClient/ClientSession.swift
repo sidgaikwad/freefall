@@ -29,6 +29,9 @@ public struct SessionConfig {
     /// the reported frontmost app stay limited to that app.
     public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
     public var captureEnabled = true
+    /// Read the screen only while something needs it (ScreenRest.swift). The
+    /// app turns it on; freefall-client and the benches capture all the time.
+    public var restsScreen = false
     /// Without an overlay (freefall-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
     public var staleMs: Double = 1500
@@ -148,6 +151,17 @@ public final class ClientSession {
             (planning || busy || !executor.held.isEmpty)
     }
     var capturer: ScreenCapturer?
+    /// ScreenRest: capture is stopped because nothing needs the screen, since
+    /// when, when something last did, and the brain's last label.
+    var screenResting = false
+    var restSince: Double = 0
+    var screenNeededAt: Double?
+    var brainLabel: String?
+    /// Seconds without a need before the screen rests: long enough for a
+    /// follow-up to find it still running. Replaceable in tests, as the next two.
+    var restAfter: Double = 10
+    var screenPermitted: () -> Bool = { ScreenCapturer.hasPermission }
+    lazy var beginCapture: () -> Void = { [unowned self] in self.startCapture() }
     var tap: UserInputTap?
     /// Replaced in tests, so no real input tap is needed.
     var makeTap: (SessionClock) -> UserInputTap = { UserInputTap(clock: $0) }
@@ -479,7 +493,10 @@ public final class ClientSession {
         } else if config.blankFrames {
             startBlankFrames()
         }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.checkScreenRest()
+            self?.publishState()
+        }
         return true
     }
 
@@ -664,7 +681,7 @@ public final class ClientSession {
     /// starts again after a second, not after its next wait.
     func screensWoke(why: LogLine = "capture: the displays woke") {
         screensAsleep = false
-        guard !sharingStoppedByUser, captureRestarts > 0, captureRestart != nil || !capturing, let c = capturer else { return }
+        guard !sharingStoppedByUser, !screenResting, captureRestarts > 0, captureRestart != nil || !capturing, let c = capturer else { return }
         scheduleCaptureRestart(of: c, after: 1, why: why)
     }
 
@@ -716,7 +733,7 @@ public final class ClientSession {
         let ws = NSWorkspace.shared.notificationCenter
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let self, self.connection.isOpen, !self.capturing, !self.sharingStoppedByUser else { return }
+                guard let self, self.connection.isOpen, !self.capturing, !self.sharingStoppedByUser, !self.screenResting else { return }
                 self.capturer?.stop()
                 self.events.log("capture: retrying target app")
                 self.startCapture()
@@ -741,6 +758,7 @@ public final class ClientSession {
 
     func send<T: Encodable>(_ type: String, _ payload: T) {
         guard mayTalk, let data = try? JSONValue.from(payload) else { return }
+        if Self.asksForScreen.contains(type) { wakeScreen() }
         connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
     }
 
@@ -823,6 +841,7 @@ public final class ClientSession {
 
     /// Push to talk pressed (not Live, which streams continuously).
     public func beginTalk() {
+        wakeScreen()  // the picture is there before the words are
         talk.begin(keeping: config.onDeviceSpeech != nil)
     }
 
@@ -953,7 +972,7 @@ public final class ClientSession {
     }
 
     func sendFrame(_ f: CapturedFrame) {
-        guard connection.isOpen, mayTalk else { return }
+        guard connection.isOpen, mayTalk, !screenResting else { return }  // resting: a last frame still on its way
         captureRecovered()
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
@@ -1347,8 +1366,8 @@ public final class ClientSession {
                                    hasTarget: config.isPrivate, targetPID: targetPID),
             frontPID: front?.processIdentifier, keysPID: keysPID)
         s.keys_bundle = Self.keysBundle(keysPID.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
-        s.frames_held = framesHeld?.why.rawValue
-        s.frames_held_since = framesHeld?.since
+        s.frames_held = framesHeld?.why.rawValue ?? (screenResting ? Self.restReason : nil)
+        s.frames_held_since = framesHeld?.since ?? (screenResting ? restSince : nil)
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
@@ -1378,6 +1397,8 @@ public final class ClientSession {
             }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
+                brainLabel = l.label
+                if needsScreen { wakeScreen() }  // work the app did not ask for, too
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"

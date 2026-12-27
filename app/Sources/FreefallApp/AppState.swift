@@ -1159,6 +1159,7 @@ final class AppState: ObservableObject {
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
+        cfg.restsScreen = true
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
         cfg.capture.hidePasswordManagers = hidePasswordManagers
@@ -1428,6 +1429,7 @@ final class AppState: ObservableObject {
     /// not Freefall (a menu-bar click leaves it in front until then).
     func noteBoxOpening() {
         if let pid = frontmostPID() { appActivated(pid) }
+        session?.expectRequest()  // a request is about to be typed: the screen is read by then
     }
 
     /// The app to give the keyboard back to for this ask, or nil: only in
