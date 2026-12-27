@@ -163,21 +163,7 @@ public struct LabelPill: View {
                 .accessibilityLabel("Freefall, \(text)")
             // The word, not only an icon: the way out is obvious (Esc twice
             // does the same through onStop).
-            Button(action: onStop) {
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
-                    Text("Stop").font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
-                }
-                .padding(.horizontal, 8)
-                .frame(minWidth: Self.stopHit, minHeight: Self.stopHit)
-                .background(Capsule().fill(Theme.Palette.ink.opacity(0.10)))
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop Freefall")
-            .background(GeometryReader { g in
-                Color.clear.preference(key: StopFrameKey.self, value: g.frame(in: .named("overlay")))
-            })
+            StopButton(action: onStop)
         }
         // Its own size always: a held width never squeezes "Stop" to "St…".
         .fixedSize()
@@ -210,6 +196,32 @@ public struct LabelPill: View {
     }
 }
 
+/// Stop, on the label pill and the star bar. Reports its frame, the part that
+/// takes clicks.
+struct StopButton: View {
+    let action: () -> Void
+
+    init(action: @escaping () -> Void) { self.action = action }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
+                Text("Stop").font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: LabelPill.stopHit, minHeight: LabelPill.stopHit)
+            .background(Capsule().fill(Theme.Palette.ink.opacity(0.10)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Stop Freefall")
+        .background(GeometryReader { g in
+            Color.clear.preference(key: StopFrameKey.self, value: g.frame(in: .named("overlay")))
+        })
+    }
+}
+
 /// Countdown ring + summary + Cancel / Now. Replaces the label pill.
 public struct ConfirmPill: View {
     public let summary: String
@@ -220,12 +232,16 @@ public struct ConfirmPill: View {
     /// is dimmed until then. It still takes the click, so an ignored one is
     /// logged.
     public var armed = true
+    /// On the star bar: asked as a question, with Allow, on its glass. No
+    /// answer in time means no, so it never says "in 3 s".
+    var onBar = false
     public var onApprove: (BuddyModel.ConfirmSource) -> Void
     public var onCancel: () -> Void
 
-    public init(summary: String, remaining: Double, total: Double, hovering: Bool = false, armed: Bool = true,
+    public init(summary: String, remaining: Double, total: Double, hovering: Bool = false, armed: Bool = true, onBar: Bool = false,
                 onApprove: @escaping (BuddyModel.ConfirmSource) -> Void, onCancel: @escaping () -> Void)
     {
+        self.onBar = onBar
         self.summary = summary
         self.remaining = remaining
         self.total = total
@@ -246,25 +262,28 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            Text(onBar ? "\(summary)?" : summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            if !onBar {
+                Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            }
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
             Button("Cancel", action: onCancel)
-                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: !onBar))
                 .keyboardShortcut(.cancelAction)
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
-            Button("Now") { onApprove(Self.buttonSource()) }
-                .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
-                .opacity(armed ? 1 : 0.4)
+            Button(onBar ? "Allow" : "Now") { onApprove(Self.buttonSource()) }
+                .buttonStyle(PillTextButton(color: onBar ? .white : Theme.Palette.canopy, filled: onBar, strong: onBar))
+                .opacity(armed ? 1 : onBar ? 0.6 : 0.4)
         }
         .padding(.leading, 6)
         .padding(.trailing, 6)
         .frame(height: 34)
-        .floatingSurface(Capsule(), material: .ultraThinMaterial)
+        .modifier(PillSurface(onBar: onBar))
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Freefall wants to \(summary.lowercased()) in \(secs) seconds")
+        .accessibilityLabel(onBar ? "Freefall asks: \(summary.lowercased())? No answer in \(secs) seconds means no"
+                                : "Freefall wants to \(summary.lowercased()) in \(secs) seconds")
         .accessibilityAction(named: "Cancel", onCancel)
         .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
     }
@@ -278,16 +297,26 @@ public struct ConfirmPill: View {
     }
 }
 
+/// The confirmation pill's surface: its own, or the star bar's glass.
+struct PillSurface: ViewModifier {
+    let onBar: Bool
+    func body(content: Content) -> some View {
+        if onBar { content.modifier(StarGlass()) } else { content.floatingSurface(Capsule(), material: .ultraThinMaterial) }
+    }
+}
+
 struct PillTextButton: ButtonStyle {
     let color: Color
     let filled: Bool
+    /// The main button on the star bar's dark glass.
+    var strong = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Theme.Typography.label)
             .foregroundStyle(color)
             .padding(.horizontal, 9)
             .frame(height: 22)
-            .background(Capsule().fill(filled ? Theme.Palette.ink.opacity(configuration.isPressed ? 0.14 : 0.07) : .clear))
+            .background(Capsule().fill(filled ? Theme.Palette.ink.opacity((configuration.isPressed ? 0.14 : 0.07) * (strong ? 3 : 1)) : .clear))
             .contentShape(Capsule())
     }
 }

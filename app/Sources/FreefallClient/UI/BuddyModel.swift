@@ -16,6 +16,8 @@ public final class BuddyModel: ObservableObject {
         public var trail: [TrailDot] = []
         public var shake: CGFloat = 0
         public var time: Double = 0
+        /// How far the star's sparks have travelled (StarView), companion off.
+        public var spark: Double = 0
     }
 
     public struct TrailDot: Equatable, Identifiable {
@@ -126,9 +128,11 @@ public final class BuddyModel: ObservableObject {
     public var pillRect: CGRect?
     /// Global frame of the Stop button on the shown label pill or capsule.
     public var stopRect: CGRect?
-    /// With the companion off: where the fixed capsule sits (Quartz global
-    /// top-left, ActivityIndicator.capsuleOrigin); nil while none is due.
-    @Published public var capsuleOrigin: CGPoint?
+    /// With the companion off: where the star bar stands (its bottom centre,
+    /// Quartz global, ActivityIndicator.barAnchor); nil while none is due.
+    @Published public var barAnchor: CGPoint?
+    /// The user's pointer is over the star bar: it opens to show Stop.
+    @Published public private(set) var barHovered = false
     /// Global frame of the shown capsule, set by the view.
     public var capsuleRect: CGRect?
     /// While paused, the label pill keeps the width it had when it was
@@ -164,6 +168,21 @@ public final class BuddyModel: ObservableObject {
         ActivityIndicator.kind(state: state, companionOn: visible, confirmPending: confirm != nil)
     }
 
+    /// Seconds since the state last changed.
+    func stateAge(at t: Double) -> Double { max(0, t - lastStateChange) }
+
+    /// What the star bar shows now (companion off).
+    func starFace(at t: Double) -> StarFace {
+        StarFace.face(state: state, text: labelText, asking: confirm != nil, hovered: barHovered, age: stateAge(at: t))
+    }
+
+    /// The overlay's poll: `over` is the pointer on the bar, `byUser` that
+    /// the user moved it there. A pointer the agent moved or parked there
+    /// never opens the bar, so Stop never lands under an agent click.
+    public func barPolled(over: Bool, byUser: Bool) {
+        if !over { if barHovered { barHovered = false } } else if byUser, !barHovered { barHovered = true }
+    }
+
     /// True while something besides the idle breath is animating: flying,
     /// the mic, a countdown, a bubble, ink, an error shake or a landing
     /// callback. The overlay steps at 60 Hz then and breathes at 12 Hz
@@ -176,6 +195,7 @@ public final class BuddyModel: ObservableObject {
         if let end = holdUntil, visible, followPointer, end - pose.time <= 0.1 { return true }
         let current = state
         if current != .idle && current != .listening && current != .paused { return true }
+        if current == .listening && !visible { return true }  // the star twinkles in a quiet room too
         return micLevel > Self.quietLevel || bubble != nil || confirm != nil || burstStart != nil || !ink.isEmpty
     }
     public var onStop: (() -> Void)?
@@ -487,6 +507,10 @@ public final class BuddyModel: ObservableObject {
             micLevel = 0
         }
 
+        if !visible, state != .idle {
+            let e = StarView.energy(state: state, level: micLevel, time: t, age: stateAge(at: t), still: Theme.Motion.reduce)
+            p.spark += dt * (0.35 + 1.3 * e)
+        }
         if holdsOverPausedPill(pointer: pointer) { holdUntil = max(holdUntil ?? 0, t + 0.5) }
         if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
             flight = nil  // landed on the pen's start

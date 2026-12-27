@@ -34,24 +34,16 @@ import Testing
         s = on; s.drawn = false; #expect(!ActivityIndicator.seen(s))
     }
 
-    @Test func capsuleSitsOutsideTheFrontWindow() {
-        let window = CGRect(x: 300, y: 100, width: 800, height: 500)
-        let o = ActivityIndicator.capsuleOrigin(size: Self.size, frontWindow: window, visible: Self.visible)
-        let r = CGRect(origin: o, size: Self.size)
-        #expect(!r.intersects(window))
-        #expect(Self.visible.contains(r))
-        #expect(o == CGPoint(x: 300, y: 608))  // just below the window's bottom-left
+    @Test func listeningShowsTheStarOnlyWithTheCompanionOff() {
+        #expect(ActivityIndicator.kind(state: .listening, companionOn: false) == .capsule)
+        #expect(ActivityIndicator.kind(state: .listening, companionOn: true) == .none)  // the buddy itself shows it
+        #expect(!ActivityIndicator.acting(.listening))
     }
 
-    @Test func capsuleNeverTakesTheTopRight() {
-        // A window filling the visible frame (or a full-screen app): no room
-        // outside it, so the capsule goes to the bottom-left corner.
-        for window in [Self.visible, CGRect(x: 0, y: 0, width: 1440, height: 900)] {
-            let o = ActivityIndicator.capsuleOrigin(size: Self.size, frontWindow: window, visible: Self.visible)
-            #expect(o == CGPoint(x: 8, y: Self.visible.maxY - 8 - Self.size.height))
-        }
-        let o = ActivityIndicator.capsuleOrigin(size: Self.size, frontWindow: nil, visible: Self.visible)
-        #expect(o.x < Self.visible.midX && o.y > Self.visible.midY)
+    @Test func theStarBarStandsAtTheBottomCentreAboveTheDock() {
+        let a = ActivityIndicator.barAnchor(visible: Self.visible)
+        #expect(a == CGPoint(x: 720, y: Self.visible.maxY - ActivityIndicator.gap))
+        #expect(Self.visible.contains(CGRect(x: a.x - 350, y: a.y - 34, width: 700, height: 34)))  // a long question fits
     }
 
     @Test func capsuleOnlyTakesClicksOnItsStopButton() {

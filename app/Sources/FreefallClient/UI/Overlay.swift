@@ -52,7 +52,7 @@ struct PillFrameKey: PreferenceKey {
     }
 }
 
-/// The fixed capsule's frame (companion off).
+/// The star bar's frame (companion off).
 struct CapsuleFrameKey: PreferenceKey {
     static var defaultValue: CGRect = .null
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
@@ -95,11 +95,18 @@ struct OverlayRootView: View {
         return asking || (buddyVisible && tipNear)
     }
 
-    /// This screen is the one the capsule is placed on.
-    var capsuleHere: Bool {
-        guard let o = model.capsuleOrigin else { return false }
-        return CGRect(origin: .zero, size: size).contains(local(o))
+    /// This screen is the one the star bar stands on.
+    var barHere: Bool {
+        guard let a = model.barAnchor else { return false }
+        return CGRect(origin: .zero, size: size).contains(local(a))
     }
+
+    /// The star bar is due on this screen.
+    var showsBar: Bool { !model.visible && model.indicatorKind == .capsule && barHere }
+
+    /// The bar's row: wide enough for the longest question, bottom aligned on
+    /// the anchor so the bar grows upward.
+    static let barRow = CGSize(width: 700, height: 80)
 
     var body: some View {
         let pose = model.pose
@@ -154,8 +161,9 @@ struct OverlayRootView: View {
             // frame (PillPlacement), on one screen only. A confirmation is
             // always drawn (drawsPill): a question the user cannot see only
             // times out.
-            if Self.drawsPill(buddyVisible: model.visible, asking: model.confirm != nil, tipNear: onThisScreen,
-                              owns: ownsPill)
+            // With the companion off the star bar asks it, never both.
+            if model.visible || model.barAnchor == nil,
+               Self.drawsPill(buddyVisible: model.visible, asking: model.confirm != nil, tipNear: onThisScreen, owns: ownsPill)
             {
                 PillContent(model: model, time: pose.time)
                     .background(GeometryReader { g in
@@ -164,29 +172,30 @@ struct OverlayRootView: View {
                     .frame(width: 600, height: 60)
                     .position(pillCenter)
             }
-            // Companion off: a task in progress still shows, in a capsule
-            // that stays put next to the front window (ActivityIndicator).
-            if !model.visible, let o = model.capsuleOrigin, CGRect(origin: .zero, size: size).contains(local(o)),
-               model.indicatorKind == .capsule {
-                PillContent(model: model, time: pose.time)
-                    .fixedSize()
-                    .background(GeometryReader { g in
-                        Color.clear.preference(key: CapsuleFrameKey.self, value: g.frame(in: .named("overlay")))
-                    })
-                    .padding(.leading, local(o).x)
-                    .padding(.top, local(o).y)
+            // Companion off: the star bar, at the bottom centre (StarBar).
+            ZStack(alignment: .topLeading) {
+                if showsBar, let a = model.barAnchor.map(local) {
+                    StarBar(model: model, time: pose.time)
+                        .background(GeometryReader { g in
+                            Color.clear.preference(key: CapsuleFrameKey.self, value: g.frame(in: .named("overlay")))
+                        })
+                        .frame(width: Self.barRow.width, height: Self.barRow.height, alignment: .bottom)
+                        .position(x: a.x, y: a.y - Self.barRow.height / 2)
+                        .transition(.opacity)
+                }
             }
+            .animation(.easeOut(duration: Theme.Duration.base), value: showsBar)
         }
         .coordinateSpace(name: "overlay")
         .frame(width: size.width, height: size.height)
         .onPreferenceChange(StopFrameKey.self) { r in
-            // Only the screen showing the pill or capsule clears it.
-            let shows = model.visible ? ownsPill : capsuleHere
+            // Only the screen showing the pill or star bar clears it.
+            let shows = model.visible ? ownsPill : barHere
             if r.isNull { if shows { model.stopRect = nil }; return }
             model.stopRect = r.offsetBy(dx: origin.x, dy: origin.y)
         }
         .onPreferenceChange(CapsuleFrameKey.self) { r in
-            if r.isNull { if capsuleHere { model.capsuleRect = nil }; return }
+            if r.isNull { if barHere { model.capsuleRect = nil }; return }
             model.capsuleRect = r.offsetBy(dx: origin.x, dy: origin.y)
         }
         .onPreferenceChange(PillFrameKey.self) { r in
@@ -290,16 +299,7 @@ struct PillContent: View {
         Group {
             switch Self.slot(for: model) {
             case .confirm:
-                if let c = model.confirm {
-                    ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total,
-                                hovering: c.hoverStart != nil, armed: c.armed(at: time),
-                                onApprove: { model.answerConfirm(true, source: $0) },
-                                onCancel: { model.answerConfirm(false) })
-                        // Every move, so a move Freefall posts restarts the rest Now needs.
-                        .onContinuousHover { phase in
-                            if case .active = phase { model.hoverConfirm(true) } else { model.hoverConfirm(false) }
-                        }
-                }
+                ConfirmSlot(model: model, time: time)
             case .label:
                 LabelPill(state: model.state, text: model.labelText, time: time, minWidth: model.holdWidth, onStop:{ model.onStop?() })
             case .empty:
@@ -310,6 +310,27 @@ struct PillContent: View {
     }
 }
 
+/// The open confirmation, under the buddy or on the star bar, with the hover
+/// that pauses its countdown and arms its yes.
+struct ConfirmSlot: View {
+    @ObservedObject var model: BuddyModel
+    let time: Double
+    var onBar = false
+
+    var body: some View {
+        if let c = model.confirm {
+            ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total,
+                        hovering: c.hoverStart != nil, armed: c.armed(at: time), onBar: onBar,
+                        onApprove: { model.answerConfirm(true, source: $0) },
+                        onCancel: { model.answerConfirm(false) })
+                // Every move, so a move Freefall posts restarts the rest Now needs.
+                .onContinuousHover { phase in
+                    if case .active = phase { model.hoverConfirm(true) } else { model.hoverConfirm(false) }
+                }
+        }
+    }
+}
+
 /// Owns the overlay windows and adapts the step rate to activity.
 public final class OverlayController {
     public let model: BuddyModel
@@ -317,9 +338,9 @@ public final class OverlayController {
     public let drawing = DrawOverlayController()
     var panels: [OverlayPanel] = []
     var timer: Timer?
-    /// Every screen as the last rebuild saw it (for the capsule's place).
+    /// Every screen as the last rebuild saw it (for the star bar's place).
     var screenFrames: [PillPlacement.Screen] = []
-    /// When the capsule's place was last worked out (it follows the front window).
+    /// When the star bar's place was last worked out (the front window's screen).
     var capsulePlacedAt = -Double.infinity
     var observer: NSObjectProtocol?
     var readPointer: () -> CGPoint = { Displays.pointer }
@@ -447,7 +468,8 @@ public final class OverlayController {
         let pointer = readPointer()
         let now = BuddyModel.now
         // The pointer moving wakes the 60 Hz spring for the follow animation.
-        if hypot(pointer.x - lastPointer.x, pointer.y - lastPointer.y) > 0.5 { fastUntil = now + 0.4 }
+        let moved = hypot(pointer.x - lastPointer.x, pointer.y - lastPointer.y) > 0.5
+        if moved { fastUntil = now + 0.4 }
         lastPointer = pointer
         let tip = model.pose.tip
         model.advance(pointer: pointer, now: now)
@@ -455,7 +477,9 @@ public final class OverlayController {
         // Returning from Guide or Working can move the tip while the pointer is still.
         if hypot(pose.tip.x - tip.x, pose.tip.y - tip.y) > 0.5 { fastUntil = now + 0.4 }
         drawing.step(pointer: pointer, now: pose.time)
-        placeCapsule(now: pose.time)
+        placeBar(now: pose.time)
+        model.barPolled(over: !model.visible && model.capsuleRect?.insetBy(dx: -4, dy: -4).contains(pointer) ?? false,
+                        byUser: moved && !OwnWindows.pillYields && !InjectedInput.shared.posting)
         // Clicks pass through except over a pill.
         let pill = Self.clickRect(companionOn: model.visible, confirmPending: model.confirm != nil,
                                   yields: OwnWindows.pillYields, pill: model.pillRect,
@@ -473,8 +497,8 @@ public final class OverlayController {
 
     /// The part of the overlay that takes clicks (Quartz global points). With
     /// the companion on, the whole pill, as before. With it off, only the
-    /// capsule's Stop button, so an agent click next to it still lands; a
-    /// confirmation takes its whole capsule (Approve and Cancel). A status
+    /// star bar's Stop button, so an agent click next to it still lands; a
+    /// confirmation takes its whole bar (Allow and Cancel). A status
     /// pill yields for a moment while Freefall clicks; a confirmation never.
     static func clickRect(companionOn: Bool, confirmPending: Bool, yields: Bool,
                           pill: CGRect?, capsule: CGRect?, stop: CGRect?) -> CGRect? {
@@ -483,29 +507,27 @@ public final class OverlayController {
         return r?.insetBy(dx: -2, dy: -2)
     }
 
-    /// Companion off: put the capsule next to the front window, twice a second.
-    func placeCapsule(now: Double) {
+    /// Companion off: stand the star bar on the front window's screen, checked
+    /// twice a second.
+    func placeBar(now: Double) {
         guard !model.visible, model.indicatorKind == .capsule else {
-            if model.capsuleOrigin != nil { model.capsuleOrigin = nil }
-            // No screen reports the gone capsule's frame any more: drop it
-            // here, or the watch would count a capsule nobody sees as shown.
+            if model.barAnchor != nil { model.barAnchor = nil }
+            // No screen reports the gone bar's frame any more: drop it here,
+            // or the watch would count a bar nobody sees as shown.
             model.capsuleRect = nil
             if !model.visible { model.stopRect = nil }
             capsulePlacedAt = -Double.infinity
             return
         }
-        guard now - capsulePlacedAt >= 0.5 || model.capsuleOrigin == nil else { return }
+        guard now - capsulePlacedAt >= 0.5 || model.barAnchor == nil else { return }
         capsulePlacedAt = now
-        let front = ActivityIndicator.frontWindowFrame()
-        let anchor = front.map { CGPoint(x: $0.midX, y: $0.midY) } ?? Displays.pointer
-        guard let screen = PillPlacement.owner(tip: anchor, screens: screenFrames).map({ screenFrames[$0] }) else { return }
-        let size = model.capsuleRect?.size ?? PillPlacement.defaultSize
-        let o = ActivityIndicator.capsuleOrigin(size: size, frontWindow: front.flatMap { screen.bounds.intersects($0) ? $0 : nil },
-                                                visible: screen.visible)
-        if model.capsuleOrigin != o { model.capsuleOrigin = o }
+        let at = ActivityIndicator.frontWindowFrame().map { CGPoint(x: $0.midX, y: $0.midY) } ?? Displays.pointer
+        guard let i = PillPlacement.owner(tip: at, screens: screenFrames) else { return }
+        let a = ActivityIndicator.barAnchor(visible: screenFrames[i].visible)
+        if model.barAnchor != a { model.barAnchor = a }
     }
 
-    /// The pill or capsule is on screen the way the user sees it: its panel
+    /// The pill or star bar is on screen the way the user sees it: its panel
     /// ordered in, opaque enough, not covered, and the view drawn.
     func indicatorSeen() -> Bool {
         guard let r = model.visible ? model.pillRect : model.capsuleRect else { return false }

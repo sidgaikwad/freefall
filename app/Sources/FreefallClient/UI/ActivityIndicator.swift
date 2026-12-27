@@ -4,7 +4,7 @@ import Foundation
 /// While Freefall acts, something on screen says so and offers Stop, in every
 /// mode (Background, Drive, Guide, Private), also with the companion turned
 /// off in Settings. With the companion on that is the pill under the buddy;
-/// with it off, a fixed capsule that never follows the pointer. Pure, so the
+/// with it off, the star bar (StarBar.swift), which never follows the pointer. Pure, so the
 /// rule, the placement and the "seen" check are unit tested.
 public enum ActivityIndicator {
     /// What is on screen for the indicator.
@@ -12,7 +12,7 @@ public enum ActivityIndicator {
         case none
         /// The label pill under the buddy (companion on).
         case pill
-        /// The fixed capsule (companion off).
+        /// The star bar (companion off).
         case capsule
     }
 
@@ -30,6 +30,8 @@ public enum ActivityIndicator {
 
     public static func kind(state: BuddyState, companionOn: Bool, confirmPending: Bool = false) -> Kind {
         if confirmPending { return companionOn ? .pill : .capsule }
+        // The buddy itself shows it listens; with it off the star bar does.
+        if state == .listening && !companionOn { return .capsule }
         guard hasWord(state) else { return .none }
         return companionOn ? .pill : .capsule
     }
@@ -59,34 +61,16 @@ public enum ActivityIndicator {
         s.orderedIn && s.alpha >= minAlpha && s.occlusionVisible && s.drawn
     }
 
-    /// Points between the capsule and the window or screen edge.
-    static let gap: CGFloat = 8
+    /// Points between the star bar and the bottom of the visible frame.
+    static let gap: CGFloat = 14
 
-    /// Where the capsule sits (Quartz global points, y down): next to the
-    /// frontmost window, outside its frame, so it never covers what the agent
-    /// clicks (our panels are not in the frames the model sees). Tried in
-    /// order: below the window's bottom-left, above its top-left, left of it,
-    /// right of it. With no room, the bottom-left corner of the visible frame.
-    /// Never the top-right, where browser menus, window controls and
-    /// Notification Center sit.
-    public static func capsuleOrigin(size: CGSize, frontWindow: CGRect?, visible: CGRect) -> CGPoint {
-        let fallback = CGPoint(x: visible.minX + gap, y: visible.maxY - gap - size.height)
-        guard let w = frontWindow, !w.isNull, !w.isEmpty else { return fallback }
-        let candidates = [
-            CGPoint(x: w.minX, y: w.maxY + gap),
-            CGPoint(x: w.minX, y: w.minY - gap - size.height),
-            CGPoint(x: w.minX - gap - size.width, y: w.maxY - size.height),
-            CGPoint(x: w.maxX + gap, y: w.maxY - size.height),
-        ]
-        let inside = visible.insetBy(dx: gap - 0.5, dy: gap - 0.5)
-        for c in candidates {
-            // Slide along the window edge to stay on screen, never into the window.
-            let x = min(max(c.x, visible.minX + gap), visible.maxX - gap - size.width)
-            let y = min(max(c.y, visible.minY + gap), visible.maxY - gap - size.height)
-            let r = CGRect(origin: CGPoint(x: x, y: y), size: size)
-            if inside.contains(r) && !r.intersects(w) { return r.origin }
-        }
-        return fallback
+    /// Where the star bar stands: its bottom centre (Quartz global points, y
+    /// down), above the Dock in the middle of the screen, so it grows upward
+    /// and to both sides. It lets clicks through except on Stop (open only
+    /// under the user's own pointer) and on a question, so it never takes a
+    /// click the agent makes there; our panels are not in the model's frames.
+    public static func barAnchor(visible: CGRect) -> CGPoint {
+        CGPoint(x: visible.midX, y: visible.maxY - gap)
     }
 
     /// The frontmost normal window that is not Freefall's (Quartz points);
