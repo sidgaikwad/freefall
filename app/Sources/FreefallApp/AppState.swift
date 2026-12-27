@@ -215,9 +215,15 @@ final class AppState: ObservableObject {
     /// on). Off: Freefall asks only before quitting an app or closing a window
     /// or tab. Sent to the brain in session.create.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
+    /// How long a question waits, seconds. No answer in time is a no, and a
+    /// yes needs the pointer to reach the pill, rest there and click: the old
+    /// 3 s ended most tasks before anyone could answer. The brain waits 60.
+    static let defaultCountdown = 20
+    static let countdownRange = 1...60
+    static func clampedCountdown(_ s: Int) -> Int { min(countdownRange.upperBound, max(countdownRange.lowerBound, s)) }
     @Published var countdown: Int {
         didSet {
-            let clamped = min(10, max(1, countdown))
+            let clamped = Self.clampedCountdown(countdown)
             if clamped != countdown {
                 countdown = clamped
                 return
@@ -617,8 +623,8 @@ final class AppState: ObservableObject {
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
-        countdown = min(10, max(1, storedCountdown))
+        let storedCountdown = d.object(forKey: "countdown") as? Int ?? Self.defaultCountdown
+        countdown = Self.clampedCountdown(storedCountdown)
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
