@@ -117,6 +117,7 @@ _SCRUBBED_FIELDS = frozenset({"error", "status", "task", "log"})
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
 ACTION_TIMES_KEPT = 200
 MODES = {"dry-run", "background", "drive", "guide"}
+SCREEN_RESTS = "idle"  # frames_held while the Mac app reads no screen because nothing needs it (ScreenRest.swift)
 DRIVE_TURNED_OFF = "Drive was turned off before this task was done. Left undone: the rest of the task."
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
@@ -1796,6 +1797,26 @@ class Session:
             return self._frame_hold
         return None
 
+    async def wake_screen(self, timeout=3.0):
+        """The Mac app reads the screen only while something needs it, and
+        reports the rest as a hold (SCREEN_RESTS). A task wakes it with its
+        Thinking label; a picture or an action asked for from outside (MCP)
+        has no task, so show Thinking until the app reads again. `fresh` then
+        waits for the first new frame, as after any hold."""
+        if self.frames_held is None or self.frames_held[0] != SCREEN_RESTS:
+            return
+        before = self.status
+        await self.label("Thinking")
+        try:
+            async with asyncio.timeout(timeout):
+                while self.frames_held is not None and self.frames_held[0] == SCREEN_RESTS:
+                    await asyncio.sleep(0.02)
+        except TimeoutError:
+            pass  # the caller refuses, as for any hold
+        finally:
+            if self.status == "Thinking":
+                await self.label(before)
+
     def held_message(self):
         if self.frames_held is not None:
             return f"held: the app is not sending the screen ({self.frames_held[0]}); wait until it does"
@@ -2878,6 +2899,8 @@ class Session:
             ).start()
         if self.local and op in ("act", "decide") and not await self.ring.wait_first():
             raise ValueError("no screen frame")
+        if op in ("act", "observe", "decide"):
+            await self.wake_screen()
         if op in ("act", "observe", "decide") and self.frames_held is not None:
             # MCP: the newest frame may be stale, so nothing is shown, judged or acted on.
             raise ValueError(self.held_message())
