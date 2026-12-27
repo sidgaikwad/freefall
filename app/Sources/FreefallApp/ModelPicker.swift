@@ -40,8 +40,7 @@ struct ModelPicker: View {
                         Text("Other…").tag(Self.other)
                     }
                 }
-                .labelsHidden().pickerStyle(.menu)
-                .accessibilityLabel("Model")
+                .labelsHidden().pickerStyle(.menu)  // still read aloud as "Model"
             }
         }
         .onChange(of: provider) { typing = false }
