@@ -54,7 +54,10 @@ def _stub(tmp_path, monkeypatch, lines=(), *, stderr="", code=0, sleep=0, save=N
 
 def _delta(text):
     return json.dumps(
-        {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}}
+        {
+            "type": "stream_event",
+            "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}},
+        }
     )
 
 
@@ -80,7 +83,7 @@ def test_argv_disables_tools_and_settings():
     assert argv[argv.index("--input-format") + 1] == "stream-json"
     assert argv[argv.index("--tools") + 1] == ""
     assert argv[argv.index("--setting-sources") + 1] == ""
-    assert "--no-session-persistence" in argv
+    assert {"--no-session-persistence", "--safe-mode", "--strict-mcp-config"} <= set(argv)
     assert argv[argv.index("--system-prompt") + 1] == "SYS"
 
 
@@ -118,7 +121,11 @@ def test_api_key_is_not_passed_to_child(tmp_path, monkeypatch):
     from freefall.providers.claude_cli import _child_env
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-value")
-    assert "ANTHROPIC_API_KEY" not in _child_env()
+    monkeypatch.setenv("OPENAI_API_KEY", "other-secret")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/somewhere")
+    env = _child_env("/bin/claude")
+    assert "ANTHROPIC_API_KEY" not in env and "OPENAI_API_KEY" not in env
+    assert env["CLAUDE_CONFIG_DIR"] == "/somewhere"
     assert os.environ["ANTHROPIC_API_KEY"] == "secret-value"
 
 
@@ -162,3 +169,56 @@ def test_exit_without_result_is_a_failure(tmp_path, monkeypatch):
     binary = _stub(tmp_path, monkeypatch, stderr="boom", code=3)
     with pytest.raises(ProviderError, match="exited with code 3"):
         _collect(ClaudeCLIProvider("m", binary), [Message("user", "x")])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="mise paths and mode bits are POSIX here")
+def test_finds_a_mise_install_without_path(tmp_path, monkeypatch):
+    from freefall.providers import claude_cli
+
+    monkeypatch.setattr(claude_cli.chatgpt, "_candidate_dirs", lambda home: [])
+    folder = tmp_path / ".local/share/mise/installs/node/22/bin"
+    folder.mkdir(parents=True)
+    exe = folder / "claude"
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert claude_cli.find_binary(env={}, home=tmp_path) is None  # not executable
+    exe.chmod(0o755)
+    monkeypatch.setattr(claude_cli.chatgpt, "trusted_executable", lambda p: str(p) if os.access(p, os.X_OK) else None)
+    assert claude_cli.find_binary(env={}, home=tmp_path) == str(exe)
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_neither_a_slow_exit_nor_a_stop_makes_the_caller_wait(tmp_path, monkeypatch, stop):
+    from freefall.providers import claude_cli
+
+    lines = [_delta("hi")] if stop else [_delta("hi"), _result("hi")]
+    p = ClaudeCLIProvider("m", _stub(tmp_path, monkeypatch, lines, sleep=30))
+
+    async def run():
+        stream = p.stream([Message("user", "x")])
+        assert await anext(stream) == "hi"
+        t = asyncio.get_running_loop().time()
+        if stop:
+            await stream.aclose()
+        else:
+            assert [d async for d in stream] == []
+        took = asyncio.get_running_loop().time() - t
+        await asyncio.gather(*claude_cli._reapers)  # and the CLI is gone afterwards
+        return took
+
+    assert asyncio.run(run()) < 1
+
+
+def test_a_reply_cut_off_without_a_result_is_a_failure(tmp_path, monkeypatch):
+    binary = _stub(tmp_path, monkeypatch, [_delta("click 1")], code=0)
+    with pytest.raises(ProviderError, match="exited with code 0"):
+        _collect(ClaudeCLIProvider("m", binary), [Message("user", "x")])
+
+
+@pytest.mark.parametrize("code, retried", [(529, True), (503, True), (401, False), (None, False)])
+def test_only_busy_servers_are_retried(tmp_path, monkeypatch, code, retried):
+    from freefall.providers.base import blip_delay
+
+    binary = _stub(tmp_path, monkeypatch, [_result("API Error", error=True, api_error_status=code)])
+    with pytest.raises(ProviderError, match="API Error") as e:
+        _collect(ClaudeCLIProvider("m", binary), [Message("user", "x")])
+    assert (blip_delay(e.value) is not None) is retried
