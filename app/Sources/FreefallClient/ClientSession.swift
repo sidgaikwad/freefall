@@ -220,6 +220,10 @@ public final class ClientSession {
     var lastFocusBundle: String?  // the bundle id of the app `lastFocus` was read in
     var lastRanCmd: String?  // cmd_id of the last command this client finished
     var lastFinishedAt: Double?  // session clock, when `lastRanCmd` finished
+    var settledFocusOwner: String?  // the line whose settled focus report is due
+    var settledFocusAfter: (TimeInterval, @escaping () -> Void) -> Void = { delay, run in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: run)
+    }
     /// The container (sheet, dialog, menu, popover, window) of each focus
     /// read, so Return and Space are refused when focus moved into a new one
     /// after the gate read it (`FocusGuard`). The reader is replaced in tests.
@@ -1273,6 +1277,27 @@ public final class ClientSession {
         publishState(force: true)
     }
 
+    /// How long after a line that may move focus ends the settled report goes
+    /// out (`focus.settled`). The brain counts no report that arrives within
+    /// 1.2 s of such a line (dispatch.py FOCUS_REPORT_LAG_S: the app may not
+    /// have acted on the key yet) and waits for one until 1.8 s
+    /// (FOCUS_SETTLED_S). The state timer alone never sends one in between:
+    /// it reports a change once, within a second, then stays silent.
+    static let settledFocusDelay: TimeInterval = 1.5
+
+    /// Report focus once `cmd` has had time to move it. A newer line that may
+    /// move focus replaces the report: it would say nothing about that line.
+    func reportFocusOnceSettled(after cmd: WireCommand) {
+        guard CommandParser.parse(cmd.line)?.command?.mayMoveFocus ?? true else { return }
+        let id = cmd.cmd_id
+        settledFocusOwner = id
+        settledFocusAfter(Self.settledFocusDelay) { [weak self] in
+            guard let self, self.settledFocusOwner == id else { return }
+            self.settledFocusOwner = nil
+            self.reportStateNow()
+        }
+    }
+
     /// A client.state now, even if nothing changed, with focus read again in
     /// the app now in front: the app gave the keyboard back to that app
     /// before an ask, and the brain plans the ask's first line on this report.
@@ -2049,6 +2074,7 @@ public final class ClientSession {
         lastRanCmd = cmd.cmd_id
         lastFinishedAt = clock.now()
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
+        reportFocusOnceSettled(after: cmd)
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
         // it then shows the error without the name.

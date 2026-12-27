@@ -70,6 +70,18 @@ public enum Command: Equatable, Sendable {
         }
     }
 
+    /// Whether keyboard focus may be somewhere else after this line. A line
+    /// added later may, until it is listed here.
+    public var mayMoveFocus: Bool {
+        switch self {
+        case .move, .scroll, .wait, .inspect, .say, .done, .note, .taskAdd, .taskActivate, .taskDone,
+             .copyRegion, .pointAt, .pointElement, .draw, .clearInk:
+            return false
+        default:
+            return true
+        }
+    }
+
     /// What Guide mode lets through: speech, notes, waits, a look, points and
     /// ink. Everything else would post input or change the app and is refused
     /// there. A case added later is refused until it is listed here.

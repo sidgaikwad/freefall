@@ -851,7 +851,10 @@ public enum Freefall {
     /// (no SystemSpeech, OpenAISpeech or VoicePlayer).
     public static let voiceOutput = false
     /// `focus.bundle`: every `ax_focus` names the app it was read in.
-    public static let capabilities = ["ax.query", "ax.elements", "live", "focus.bundle"] + (voiceOutput ? ["voice.out"] : [])
+    /// `focus.settled`: focus is read and reported once more, changed or not,
+    /// 1.5 s after a line that may move it ends. The brain waits for that
+    /// report before it decides whether a Return needs a question.
+    public static let capabilities = ["ax.query", "ax.elements", "live", "focus.bundle", "focus.settled"] + (voiceOutput ? ["voice.out"] : [])
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }
