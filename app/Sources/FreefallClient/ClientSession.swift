@@ -368,8 +368,12 @@ public final class ClientSession {
             let t = makeTap(clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
-            t.onDecision = { [weak self] d, _ in
-                DispatchQueue.main.async { self?.userInput(d) }
+            t.onDecision = { [weak self] d, input in
+                DispatchQueue.main.async {
+                    // The kind of event only, never which key or where.
+                    if d == .interrupt { self?.events.log("user input while busy: \(public: input.kind.rawValue)") }
+                    self?.userInput(d)
+                }
             }
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
