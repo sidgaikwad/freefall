@@ -87,7 +87,7 @@ struct OverlayRootView: View {
     /// screen that owns it (PillPlacement.owner: the tip's screen, else the
     /// nearest) ever does. The label goes with the buddy: shown, with its tip
     /// on or near this screen. A question is drawn whenever one is open, even
-    /// with the buddy hidden (Show the buddy off) or its tip off every
+    /// with the buddy hidden (Show the orange cursor off) or its tip off every
     /// screen; PillPlacement keeps it inside the visible frame. Before, both
     /// cases left a confirmation waiting with no control (public #3211).
     static func drawsPill(buddyVisible: Bool, asking: Bool, tipNear: Bool, owns: Bool) -> Bool {
@@ -120,7 +120,8 @@ struct OverlayRootView: View {
         ZStack(alignment: .topLeading) {
             Color.clear
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
-            if !pose.trail.isEmpty && !Theme.Motion.reduce {
+            // The trail and the click ripple belong to the orange cursor: off with it.
+            if model.visible, !pose.trail.isEmpty && !Theme.Motion.reduce {
                 Canvas { ctx, _ in
                     for d in pose.trail {
                         let p = local(d.point)
@@ -130,7 +131,7 @@ struct OverlayRootView: View {
                 }
                 .allowsHitTesting(false)
             }
-            if let r = model.ripple {
+            if model.visible, let r = model.ripple {
                 let k = max(0, (pose.time - r.time) / 0.6)
                 Circle().stroke(Theme.Palette.canopy, lineWidth: 2)
                     .frame(width: 26, height: 26)

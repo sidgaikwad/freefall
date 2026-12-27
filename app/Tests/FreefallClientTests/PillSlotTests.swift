@@ -6,7 +6,7 @@ import Testing
 
 /// A confirmation is always drawn (public #3211: "Waiting for you" with no
 /// control, and the ask timed out). Before, the pill was drawn only with the
-/// buddy shown and its tip on or near the screen, so Show the buddy off, or
+/// buddy shown and its tip on or near the screen, so Show the orange cursor off, or
 /// a tip off every screen, left the question with nothing to click. The
 /// label pill still goes with the buddy. Nothing is posted and the overlay
 /// is never shown.
@@ -53,7 +53,7 @@ import Testing
         let overlay = OverlayController()
         let s = ClientSession(config: config, overlay: overlay)
         let m = overlay.model
-        m.visible = false  // Settings, Show the buddy off
+        m.visible = false  // Settings, Show the orange cursor off
         #expect(PillContent.slot(for: m) == .empty)
         s.handle(Envelope(type: EventType.confirmRequest, ts: 0,
                           data: ["confirm_id": "k1", "cmd_id": "c1", "summary": "Send the message", "countdown_s": 10]))

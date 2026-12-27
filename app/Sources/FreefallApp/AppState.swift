@@ -625,7 +625,7 @@ final class AppState: ObservableObject {
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? Self.defaultCountdown
         countdown = Self.clampedCountdown(storedCountdown)
-        showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
+        showBuddy = d.object(forKey: "showBuddy") as? Bool ?? false  // the star bar shows instead (StarBar.swift)
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")

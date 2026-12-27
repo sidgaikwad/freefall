@@ -84,8 +84,14 @@ struct SettingsView: View {
                     }
                     Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
                 }
-                Toggle("Show the buddy", isOn: $state.showBuddy)
-                Toggle("Follow my cursor when idle", isOn: $state.followCursor)
+                Toggle(isOn: $state.showBuddy) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show the orange cursor")
+                        Text("Off: a small glowing star at the bottom of the screen shows when Freefall listens and works.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
+                Toggle("Follow my cursor when idle", isOn: $state.followCursor).disabled(!state.showBuddy)
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
