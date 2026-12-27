@@ -4,7 +4,7 @@ import FreefallCore
 import SwiftUI
 
 /// `freefall-client overlay-demo [--state listening|thinking|working|waiting|paused|error|done|all] [--seconds N] [--sheet]
-///                   [--theme light|dark] [--frame-file PATH]`
+///                   [--theme light|dark] [--frame-file PATH] [--star]`
 ///
 /// Shows the real overlay over its own stage window (so screenshots contain
 /// only Freefall). Writes the stage frame (Quartz x,y,w,h) to --frame-file so
@@ -37,7 +37,8 @@ enum OverlayDemo {
         }
 
         // Stage: 600 x 360 in the middle of the main screen.
-        let stageRect = NSRect(x: vf.midX - 300, y: vf.midY - 180, width: 600, height: 360)
+        // --star: the stage stands behind the star bar, at the bottom centre.
+        let stageRect = NSRect(x: vf.midX - 300, y: args.flags.contains("star") ? vf.minY : vf.midY - 180, width: 600, height: 360)
         let card = DemoCard()
         let stage = window(stageRect)
         stage.level = .floating
@@ -52,6 +53,8 @@ enum OverlayDemo {
         keep.append(overlay)
         let m = overlay.model
         m.followPointer = false
+        // --star: the companion off, so the star bar shows at the bottom centre.
+        m.visible = !args.flags.contains("star")
 
         // Stage geometry in Quartz points.
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
@@ -103,6 +106,8 @@ enum OverlayDemo {
             }
             at(9.5) { m.answerConfirm(true) }
         }
+        // Where the star bar is, for a script that captures only it.
+        at(1.6) { if !m.visible { print("bar \(m.capsuleRect.map { "\($0)" } ?? "none") anchor \(m.barAnchor.map { "\($0)" } ?? "none") state \(m.state) windows \(overlay.windowNumbers)"); fflush(stdout) } }
         finish(after: seconds)
         app.run()
     }
