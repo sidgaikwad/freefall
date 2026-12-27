@@ -79,6 +79,7 @@ from ..safety.gate import (
     Verdict,
     _unside,
     always_ask_target,
+    editor_text_area,
     edits_in_place,
     focused_button,
     has_line_break,
@@ -88,6 +89,7 @@ from ..safety.gate import (
     presses_return,
     prompt_label,
     risky,
+    search_or_address_field,
     secure_field,
     text_field,
     text_input,
@@ -1764,6 +1766,30 @@ class Brain:
         if v == "hold":
             return a.get("key") in FOCUS_KEYS or presses_return(cmd, held)
         return v in ("type", "el_type") and any(c in a["text"] for c in " \n\r")
+
+    def focus_settles(self) -> bool:
+        """The client sends a settled focus report after each line that may
+        move focus (SessionBrain); here there are no client reports."""
+        return False
+
+    def _report_decides(self, cmd: Command) -> bool:
+        """Without the client's next focus report this line asks, and the
+        report may show it need not: focus is unknown (after Cmd+L or Cmd+T),
+        or a line break is typed into a search field, an address bar or an
+        editor's text area, which only a fresh report lets through
+        (SafetyGate._inserts_lines). Such a line waits for the settled report
+        of the lines before it, also when they are of the same reply and have
+        not run yet. Any other line is planned at once."""
+        if not self.focus_settles() or cmd.verb == "el_type" or not self.needs_focus(cmd):
+            return False
+        known = self._focused()
+        if not known:
+            return True
+        return (
+            cmd.verb == "type"
+            and has_line_break(cmd.args["text"])
+            and all(search_or_address_field(e) or editor_text_area(e, self._plan_app) for e in known)
+        )
 
     def _focused(self) -> list[dict]:
         """What Space or Return would press: the brain's planned focus and,
@@ -3593,6 +3619,11 @@ class Brain:
                 try:
                     if self._hold is not None:
                         await self._hold.wait()  # an overlapped step_done may still end the task
+                    if assessment is None and self._report_decides(cmd):
+                        # Planned here, every line before it has run: as at the
+                        # start of a turn, client_focus reads their time and id
+                        # against the client's report instead.
+                        self._client_stale = False
                     await self._dispatch(cmd, timing, frame, assessment, plan)
                 finally:
                     unfinished -= 1
@@ -3674,11 +3705,17 @@ class Brain:
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
-                if deferred or (not self._client_stale and self.needs_focus(p) and self.focus_due()):
-                    # A focus report for the last line that ran is on its way:
-                    # the dispatcher waits for it briefly (await_focus), then
-                    # plans and assesses this line, and every line after it in
-                    # order. Only when assess runs changes, never what it decides.
+                if deferred or (
+                    self._report_decides(p)
+                    if self._client_stale
+                    else self.needs_focus(p) and self.focus_due()
+                ):
+                    # A focus report for the last line that ran is on its way,
+                    # or will be once a line before this one has run (Cmd+L,
+                    # then the typed address): the dispatcher waits for it
+                    # briefly (await_focus), then plans and assesses this
+                    # line, and every line after it in order. Only when assess
+                    # runs changes, never what it decides.
                     deferred = True
                     unfinished += 1
                     queue.put_nowait((p, t, None, None))

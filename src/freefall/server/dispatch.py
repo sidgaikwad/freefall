@@ -591,12 +591,20 @@ FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects
 # app's: a Finder list read while Mail came forward let a Return there run
 # on the score alone.
 FRONT_STALE_S = 0.4
-# The Mac client's settled focus report comes FOCUS_REPORT_LAG_S + 0.3 s after
-# a command ends (ClientSession's settled report delay); with time to read
-# focus and reach the brain, a line that needs focus waits until this long
-# after the line that moved it, and at most FOCUS_WAIT_S (SessionBrain.await_focus).
+# The Mac client's settled focus report (capability `focus.settled`) comes
+# FOCUS_REPORT_LAG_S + 0.3 s after a line that may move focus ends
+# (ClientSession.settledFocusDelay); with time to read focus and reach the
+# brain, a line that needs focus waits until this long after the line that
+# moved it (SessionBrain.await_focus), and at most FOCUS_WAIT_S with a client
+# that sends no such report.
 FOCUS_SETTLED_S = FOCUS_REPORT_LAG_S + 0.6
 FOCUS_WAIT_S = 0.6
+
+
+def _sends_settled_focus(s) -> bool:
+    """The client reads focus again and reports it, changed or not, once a
+    line that may have moved it has had time to act (`focus.settled`)."""
+    return "focus.settled" in getattr(s, "capabilities", ())
 
 
 def _report_element(f: dict) -> dict | None:
@@ -1253,28 +1261,40 @@ class SessionBrain(Brain):
         reports focus (an `ax_focus` came before), the last line sent moved
         focus, and client_focus is None, until FOCUS_SETTLED_S after it ran.
         The last line sent, not s.serial: the dispatcher numbers a line
-        (_start_cmd) before it plans it, so s.serial is already that line's."""
+        (_start_cmd) before it plans it, so s.serial is already that line's.
+        A client with `focus.settled` reports once more for the last line that
+        moved focus, so a line that does not (a wait) may have run since."""
         s = self.executor.s
         moved = getattr(s, "focus_moved_serial", 0)
-        if not moved or moved != _cmd_serial(getattr(s, "sent_cmd_id", None)) or "ax_focus" not in s.state:
+        if not moved:
+            return False
+        if not _sends_settled_focus(s) and (
+            moved != _cmd_serial(getattr(s, "sent_cmd_id", None)) or "ax_focus" not in s.state
+        ):
             return False
         if time.monotonic() >= getattr(s, "focus_moved_t", 0.0) + FOCUS_SETTLED_S:
             return False
         return self.client_focus() is None
 
-    async def await_focus(self, limit_s: float = FOCUS_WAIT_S) -> None:
+    def focus_settles(self) -> bool:
+        return _sends_settled_focus(self.executor.s)
+
+    async def await_focus(self, limit_s: float | None = None) -> None:
         """Wait, briefly, for the focus report a line needs when one is due.
 
         Due: the client reports focus (an `ax_focus` came before), the last
         line sent moved focus, and no report counts for it yet (client_focus
         is None). The wait ends when one counts, at the latest when the
         client's settled report should have come (FOCUS_SETTLED_S after that
-        line ran, Mac client), and never later than `limit_s` from now (Windows
-        and Linux send no settled report). It only delays planning the line:
-        the gate then decides on whatever focus is known, as without a wait."""
+        line ran, `focus.settled`), and never later than `limit_s` from now:
+        FOCUS_WAIT_S for a client that sends no settled report (Windows and
+        Linux). It only delays planning the line: the gate then decides on
+        whatever focus is known, as without a wait."""
         if not self.focus_due():
             return
         s = self.executor.s
+        if limit_s is None:
+            limit_s = FOCUS_SETTLED_S if _sends_settled_focus(s) else FOCUS_WAIT_S
         sent = getattr(s, "sent_cmd_id", None)
         t0 = time.monotonic()
         deadline = min(getattr(s, "focus_moved_t", 0.0) + FOCUS_SETTLED_S, t0 + limit_s)
