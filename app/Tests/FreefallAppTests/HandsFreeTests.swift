@@ -35,6 +35,31 @@ private struct Rig {
     final class Sent { var wake: [Bool] = [] }
 }
 
+/// While Freefall talks, and until the room is quiet again, the brain gets
+/// silence: it never hears its own voice. The sound keeps its numbers.
+@Test func theOpenMicrophoneHearsNoneOfFreefallsOwnVoice() {
+    let mic = OpenMic(), ears = HandsFreeMic(mic: mic)
+    var now = 10.0, talking = false
+    var heard: [(Data, UInt32)] = []
+    ears.clock = { now }
+    ears.startWatch = { _ in { } }
+    ears.muted = { talking }
+    ears.onSound = { heard.append(($0, $1)) }
+    ears.start()
+    let sound = Data(repeating: 7, count: 1920), silence = Data(count: 1920)
+    func hear() -> Data? { mic.onChunk?(sound); return heard.last?.0 }
+    #expect(hear() == sound)
+    talking = true
+    #expect(hear() == silence)
+    talking = false
+    now += HandsFreeMic.echo / 2
+    #expect(hear() == silence, "the room still sounds")
+    now += HandsFreeMic.echo
+    #expect(hear() == sound)
+    #expect(heard.map(\.1) == [1, 2, 3, 4], "no gap for the brain")
+    ears.stop()
+}
+
 /// A connected app with a speech model on this Mac; nothing connects or listens.
 @MainActor
 private func rig(_ name: String, brainTakesIt: Bool? = true, speech: String = "parakeet:v3", url: String? = nil) throws -> Rig {

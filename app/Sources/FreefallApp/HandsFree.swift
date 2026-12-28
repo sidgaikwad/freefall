@@ -23,6 +23,11 @@ final class HandsFreeMic {
     /// Which microphone to open, asked again at every start.
     var device: () -> UInt32? = { nil }
 
+    /// Freefall is talking: the brain gets silence, not Freefall's own voice.
+    var muted: () -> Bool = { false }
+    /// The room still sounds this long after the last word.
+    static let echo: TimeInterval = 0.4
+
     static let silentAfter: TimeInterval = 3
     static let attempts = 3
 
@@ -34,6 +39,7 @@ final class HandsFreeMic {
     private var openedAt: TimeInterval = 0
     private var seq: UInt32 = 0
     private var isHearing = false
+    private var talkedAt: TimeInterval?
 
     init(mic: any MicrophoneStreaming) { self.mic = mic }
 
@@ -50,8 +56,14 @@ final class HandsFreeMic {
         mic.onChunk = { [weak self] chunk in
             guard let self else { return }
             let now = self.clock()
-            let n: UInt32 = self.lock.withLock { self.lastSound = now; self.seq &+= 1; return self.seq }
-            self.onSound(chunk, n)
+            let talking = self.muted()
+            let (n, quiet): (UInt32, Bool) = self.lock.withLock {
+                self.lastSound = now
+                self.seq &+= 1
+                if talking { self.talkedAt = now }
+                return (self.seq, now - (self.talkedAt ?? -.infinity) < Self.echo)
+            }
+            self.onSound(quiet ? Data(count: chunk.count) : chunk, n)
         }
         mic.onLevel = { [weak self] level in
             guard let self, self.hearing else { return }
@@ -148,6 +160,7 @@ extension AppState {
     func wireHandsFreeMic() {
         handsFreeMic.device = { [weak self] in self?.chosenMicrophone }
         handsFreeMic.onSound = { [weak self] pcm, seq in self?.session?.sendWakeAudio(pcm, seq: seq) }
+        handsFreeMic.muted = { [weak self] in self?.session?.isSpeaking ?? false }
         handsFreeMic.onLevel = { [weak self] in self?.overlay.model.setMicLevel($0) }
         handsFreeMic.onFailure = { [weak self] in
             self?.endHandsFree(Self.handsFreeMicStopped)
