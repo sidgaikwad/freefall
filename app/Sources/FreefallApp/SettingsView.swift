@@ -443,7 +443,10 @@ struct SettingsView: View {
                 }
             }
             Picker("Voice engine", selection: $state.voiceEngine) {
-                Text("On this Mac").tag(SpeechSettings.Engine.system)
+                if OwnVoice.downloaded || state.voiceEngine == .friday {
+                    Text("Friday (on this Mac)").tag(SpeechSettings.Engine.friday)
+                }
+                Text("Mac's voice").tag(SpeechSettings.Engine.system)
                 Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
             }
             .disabled(!state.voiceOn)
@@ -452,6 +455,8 @@ struct SettingsView: View {
                 Text("Default").tag("")
                 if state.voiceEngine == .system {
                     ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
+                } else if state.voiceEngine == .friday {
+                    ForEach(OwnVoice.voices, id: \.id) { v in Text(v.name).tag(v.id) }
                 } else {
                     ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
                 }
@@ -471,7 +476,7 @@ struct SettingsView: View {
                     .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
             }
             .disabled(!state.voiceOn)
-            Text(state.voiceEngine == .system
+            Text(state.voiceEngine != .openai
                  ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
                  : (KeychainStore.has(account: "OPENAI_API_KEY")
                     ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."

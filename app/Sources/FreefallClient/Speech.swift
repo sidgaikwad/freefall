@@ -17,6 +17,12 @@ public protocol SpeechEngine: AnyObject {
     /// A line is playing or waiting to. Read on the audio thread: the open
     /// microphone hears silence meanwhile, so Freefall never hears itself.
     var isSpeaking: Bool { get }
+    /// An answer is coming: load what a line needs.
+    func prepare()
+}
+
+extension SpeechEngine {
+    public func prepare() {}
 }
 
 /// What the user picked in Settings > Voice.
@@ -24,13 +30,15 @@ public struct SpeechSettings: Equatable, Sendable {
     public enum Engine: String, CaseIterable, Sendable {
         case system  // on-device, default
         case openai  // cloud, optional
+        case friday  // Freefall's own voice, on-device (OwnVoice.swift)
     }
 
     /// Spoken replies are opt-in: off unless the user turned them on.
     public var enabled = false
     public var engine: Engine = .system
     /// On-device: an AVSpeechSynthesisVoice identifier (nil = the system
-    /// voice for the user's language). Cloud: an OpenAI voice name.
+    /// voice for the user's language). Cloud: an OpenAI voice name. Own
+    /// voice: one of `OwnVoice.voices`.
     public var voice: String?
     /// 0...1, 0.5 is normal speed.
     public var rate: Double = 0.5
@@ -77,6 +85,9 @@ public enum Speech {
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
         guard s.enabled else { return nil }
         let local = SystemSpeech(voice: s.engine == .system ? s.voice : nil, rate: s.rate)
+        if s.engine == .friday, OwnVoice.downloaded {
+            return OwnVoice(voice: s.voice, rate: s.rate, fallback: local)
+        }
         if s.engine == .openai, let key = openAIKey()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             let voice = s.voice.flatMap { SpeechSettings.cloudVoices.contains($0) ? $0 : nil } ?? "alloy"
             return OpenAISpeech(key: key, voice: voice, rate: s.rate, fallback: local)
@@ -201,6 +212,7 @@ public class StreamedSpeech: SpeechEngine {
         self.fallback = fallback
     }
 
+    public func prepare() {}
     /// PCM16 24 kHz mono for one line, in pieces as they are made.
     func audio(for text: String) -> AsyncThrowingStream<Data, Error> { AsyncThrowingStream { $0.finish() } }
     /// "cloud voice", for the client log.

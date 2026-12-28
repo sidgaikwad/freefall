@@ -1154,6 +1154,7 @@ public final class ClientSession {
                 activeTaskID = t.task_id
                 spoke = false
                 executor.resetOpenedApps()
+                if t.startedByUser { speaker?.prepare() }
             }
             userTaskTitle = t.origin == "model" ? nil : t.title
         case "done", "stopped":
