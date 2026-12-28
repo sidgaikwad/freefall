@@ -9,6 +9,7 @@ final class FakeSpeech: SpeechEngine {
     let name = "fake"
     var spoken: [String] = []
     var stops = 0
+    var isSpeaking = false
     func speak(_ text: String) { spoken.append(text) }
     func stop() { stops += 1 }
 }
@@ -180,20 +181,17 @@ final class FakeSink: PCMSink {
 
     func sayEnvelope(_ text: String) -> Envelope { Envelope(type: EventType.say, ts: 0, data: ["text": .string(text)]) }
 
-    /// v0.4.0 does not speak back: a say line, in every mode, only shows its bubble.
+    /// With Speak replies off a say line, in every mode, only shows its bubble.
     @MainActor @Test func sayLinesOnlyShowTheirBubble() {
-        #expect(!Freefall.voiceOutput)
         for mode: InputMode in [.dryRun, .background, .guide] {
             var cfg = SessionConfig()
             cfg.mode = mode
-            cfg.speech = SpeechSettings(enabled: true, engine: .openai)  // spoken replies asked for, with a key
+            cfg.speech = SpeechSettings(enabled: false, engine: .openai)
             var keyReads = 0
             cfg.speechKey = { keyReads += 1; return "k" }
             let overlay = OverlayController()  // never shown
             let s = ClientSession(config: cfg, overlay: overlay)
             #expect(s.speaker == nil, "no speaker is made, mode \(mode)")
-            let fake = FakeSpeech()
-            s.speaker = fake  // even one put in place is never used
             var said: [String] = []
             s.events.say = { said.append($0) }
             s.handle(sayEnvelope("Search is the field at the top."))
@@ -201,13 +199,12 @@ final class FakeSink: PCMSink {
             s.handle(sayEnvelope("Then press Search."))
             #expect(overlay.model.bubble?.text == "Then press Search.", "mode \(mode)")
             #expect(said == ["Search is the field at the top.", "Then press Search."], "mode \(mode)")
-            #expect(fake.spoken.isEmpty, "mode \(mode)")
             #expect(keyReads == 0, "the OpenAI key is never read for a voice, mode \(mode)")
             #expect(s.capabilities.contains("say.stream"), "the bubble still streams, mode \(mode)")
         }
     }
 
-    /// The speech engines themselves, used only when `Freefall.voiceOutput` is on.
+    /// The speech engines themselves.
     @MainActor @Test func speechEnginesForSettings() {
         // Voice off, and default settings (spoken replies are opt-in): no engine at all.
         #expect(Speech.make(SpeechSettings(enabled: false), openAIKey: { "k" }) == nil)

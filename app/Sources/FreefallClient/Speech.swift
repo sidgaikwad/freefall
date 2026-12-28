@@ -14,6 +14,9 @@ public protocol SpeechEngine: AnyObject {
     func speak(_ text: String)
     /// Stop now and drop everything queued.
     func stop()
+    /// A line is playing or waiting to. Read on the audio thread: the open
+    /// microphone hears silence meanwhile, so Freefall never hears itself.
+    var isSpeaking: Bool { get }
 }
 
 /// What the user picked in Settings > Voice.
@@ -43,6 +46,32 @@ public struct SpeechSettings: Equatable, Sendable {
 }
 
 public enum Speech {
+    /// `text` as it is read out: links by their site, no markup, and at most
+    /// `sentences` of it. The whole text stays on screen.
+    public static func spoken(_ text: String, sentences: Int = 3, limit: Int = 320) -> String {
+        var t = text.replacingOccurrences(of: #"https?://(www\.)?([^/\s"')]+)\S*"#, with: "$2", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"(?m)^\s*(#+|[-*]|\d+\.)\s+"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"[*_`#]+"#, with: "", options: .regularExpression)
+        t = t.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        var out: [String] = []
+        t.enumerateSubstrings(in: t.startIndex..., options: .bySentences) { s, _, _, stop in
+            if let s { out.append(s) }
+            if out.count == sentences { stop = true }
+        }
+        let short = out.joined().trimmingCharacters(in: .whitespaces)
+        guard short.count > limit else { return short }
+        let cut = short.prefix(limit)
+        return String(cut[..<(cut.lastIndex(of: " ") ?? cut.endIndex)])
+    }
+
+    /// Friday's own voice: Irish English where this Mac has one, in the best
+    /// quality installed. nil: the system voice for the user's language.
+    static func fridayVoice(_ voices: [AVSpeechSynthesisVoice] = AVSpeechSynthesisVoice.speechVoices(),
+                            language: String = Locale.preferredLanguages.first ?? "en") -> AVSpeechSynthesisVoice? {
+        guard language.hasPrefix("en") else { return nil }
+        return voices.filter { $0.language == "en-IE" }.max { $0.quality.rawValue < $1.quality.rawValue }
+    }
+
     /// The engine for these settings, or nil when voice is off. The cloud
     /// voice needs an OpenAI key; without one the on-device voice speaks.
     public static func make(_ s: SpeechSettings, openAIKey: () -> String?) -> SpeechEngine? {
@@ -58,18 +87,44 @@ public enum Speech {
 
 // MARK: - On-device
 
-public final class SystemSpeech: SpeechEngine {
+public final class SystemSpeech: NSObject, SpeechEngine, AVSpeechSynthesizerDelegate {
     public let name = "system"
     let synth = AVSpeechSynthesizer()
+    private let lock = NSLock()
+    /// Lines not finished yet, and when they must be over. The end is a
+    /// limit only: a line whose end is never told must not deafen Freefall.
+    private var open: Set<ObjectIdentifier> = []
+    private var over = 0.0
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
 
     public init(voice: String? = nil, rate: Double = 0.5) {
-        self.voice = voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
+        self.voice = voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) } ?? Speech.fridayVoice()
         // AVSpeechUtterance's own scale: 0...1, default 0.5.
         let lo = Double(AVSpeechUtteranceMinimumSpeechRate), hi = Double(AVSpeechUtteranceMaximumSpeechRate)
         self.rate = Float(lo + (hi - lo) * min(1, max(0, rate)))
+        super.init()
+        synth.delegate = self
     }
+
+    public var isSpeaking: Bool { lock.withLock { !open.isEmpty && ProcessInfo.processInfo.systemUptime < over } }
+
+    func began(_ u: AVSpeechUtterance) {
+        lock.withLock {
+            open.insert(ObjectIdentifier(u))
+            over = max(over, ProcessInfo.processInfo.systemUptime) + 4 + Double(u.speechString.count) * 0.15
+        }
+    }
+
+    func ended(_ u: AVSpeechUtterance) {
+        lock.withLock {
+            open.remove(ObjectIdentifier(u))
+            if open.isEmpty { over = 0 }
+        }
+    }
+
+    public func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) { ended(u) }
+    public func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) { ended(u) }
 
     /// The utterance `speak` plays for a line; nil for a blank one.
     public func utterance(_ text: String) -> AVSpeechUtterance? {
@@ -83,10 +138,14 @@ public final class SystemSpeech: SpeechEngine {
 
     public func speak(_ text: String) {
         guard let u = utterance(text) else { return }
+        began(u)
         synth.speak(u)  // queued after anything still speaking
     }
 
-    public func stop() { synth.stopSpeaking(at: .immediate) }
+    public func stop() {
+        synth.stopSpeaking(at: .immediate)
+        lock.withLock { open.removeAll(); over = 0 }
+    }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {
@@ -133,6 +192,12 @@ public final class OpenAISpeech: SpeechEngine {
     private var queue: [String] = []
     private var worker: Task<Void, Never>?
     private var generation = 0
+    /// When the sound given to the sink so far has played (system uptime).
+    private var playedBy = 0.0
+
+    public var isSpeaking: Bool {
+        lock.withLock { worker != nil || ProcessInfo.processInfo.systemUptime < playedBy } || fallback?.isSpeaking == true
+    }
 
     public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
                 fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
@@ -178,6 +243,7 @@ public final class OpenAISpeech: SpeechEngine {
         queue.removeAll()
         worker?.cancel()
         worker = nil
+        playedBy = 0
         lock.unlock()
         output.lock()
         sink.flush()
@@ -191,6 +257,7 @@ public final class OpenAISpeech: SpeechEngine {
         defer { output.unlock() }
         guard current(gen) else { return false }
         sink.play(pcm)
+        lock.withLock { playedBy = max(playedBy, ProcessInfo.processInfo.systemUptime) + Double(pcm.count) / 48_000 }
         return true
     }
 

@@ -79,11 +79,11 @@ struct BrainReportedRecipientsTests {
     /// Public #2045: the menu bar and its tooltip tell a cloud planner from
     /// cloud speech-to-text alone, only on the brain's word.
     @Test func cloudSpeechToTextAloneReadsAsVoice() {
-        func voice(screenLocal: Bool?, decider: String = "local", brain: String = Freefall.defaultBrainURL) -> AppState {
+        func voice(screenLocal: Bool?, decider: String = "local", brain: String = Freefall.defaultBrainURL, speaks: Bool = false) -> AppState {
             let state = onboardingState()
             state.provider = "Local"
             state.model = "qwen2.5vl:7b"
-            state.voiceOn = false
+            state.voiceOn = speaks
             state.consent = Disclosure.Consent(accepted: ["OpenAI"])
             var config = SessionConfig()
             config.brainURL = URL(string: brain)!
@@ -108,9 +108,10 @@ struct BrainReportedRecipientsTests {
         state.live = false
         #expect(state.menuBarTitle == "Voice → OpenAI")
         // Replies read by the cloud voice send their text to OpenAI too.
-        state.voiceOn = true
-        state.voiceEngine = .openai
-        #expect(state.menuBarTitle == "Screen → OpenAI")
+        let speaking = voice(screenLocal: true, speaks: true)
+        #expect(speaking.menuBarTitle == "Voice → OpenAI", "the voice on this Mac sends nothing")
+        speaking.voiceEngine = .openai
+        #expect(speaking.menuBarTitle == "Screen → OpenAI")
 
         // The same names with the safety check in the cloud, and an older brain.
         #expect(voice(screenLocal: false, decider: "openai:gpt-6-luna").menuBarTitle == "Screen → OpenAI")

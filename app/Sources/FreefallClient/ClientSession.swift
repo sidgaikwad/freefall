@@ -154,6 +154,8 @@ public final class ClientSession {
     /// too, it never clears.
     private(set) var closed = false
     private var planning = false
+    /// A line of the current task was spoken.
+    private var spoke = false
     /// The open question whose yes is kept: its id and kind.
     private var remembers: [String: String] = [:]
     private var takeoverPending = false
@@ -305,7 +307,13 @@ public final class ClientSession {
     var mayTalk: Bool { brainVerified || config.ownerToken == nil }
 
     /// Speaks `say` lines; nil = silent. Replaceable (tests use a fake).
-    public var speaker: SpeechEngine?
+    /// Locked: the audio thread asks it whether it is speaking (`isSpeaking`).
+    public var speaker: SpeechEngine? {
+        get { speakerLock.withLock { engine } }
+        set { speakerLock.withLock { engine = newValue } }
+    }
+    private let speakerLock = NSLock()
+    private var engine: SpeechEngine?
 
     /// For a drawing at a point: the window under it (the drawing follows it)
     /// and the password fields of the app to check (frames only). Tests
@@ -375,6 +383,7 @@ public final class ClientSession {
         var c = Freefall.capabilities
         if overlay != nil {
             c.append("confirm.remember")
+            if speaker != nil { c.append("say.spoken") }  // the brain writes for the ear
             c.append("say.stream")  // the bubble shows a say line's words as they stream
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -1143,11 +1152,13 @@ public final class ClientSession {
         case "active":
             if t.task_id != activeTaskID {
                 activeTaskID = t.task_id
+                spoke = false
                 executor.resetOpenedApps()
             }
             userTaskTitle = t.origin == "model" ? nil : t.title
         case "done", "stopped":
             guard t.task_id == activeTaskID else { return }
+            if t.state == "done" { speakResult(t) }
             activeTaskID = nil
             userTaskTitle = nil
             executor.resetOpenedApps()
@@ -1632,9 +1643,26 @@ public final class ClientSession {
     /// on, and never while Live is talking itself.
     func say(_ text: String) {
         overlay?.model.say(text)
-        if Freefall.voiceOutput, live == nil, !stopped { speaker?.speak(text) }
+        speak(text)
         events.say(text)
     }
+
+    /// Out loud too, with Speak replies on.
+    private func speak(_ text: String) {
+        guard Freefall.voiceOutput, live == nil, !stopped, let speaker else { return }
+        spoke = true
+        speaker.speak(Speech.spoken(text))
+    }
+
+    /// The result of a task the user asked for that said nothing itself. An
+    /// instant command ("scroll down") is seen, not told.
+    private func speakResult(_ t: TaskUpdated) {
+        guard !spoke, t.startedByUser, let result = t.notes?.last, result != "done", !result.hasPrefix("instant:") else { return }
+        speak(result)
+    }
+
+    /// Freefall is talking (Speak replies). Read on the audio thread.
+    public var isSpeaking: Bool { speaker?.isSpeaking ?? false }
 
     /// Where ink may land: the target app's windows (the process the capture
     /// is bound to), else the frame's area. Global points.

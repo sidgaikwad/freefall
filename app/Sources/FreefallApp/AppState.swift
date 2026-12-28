@@ -380,7 +380,15 @@ final class AppState: ObservableObject {
     }
 
     // Spoken replies (Settings > Voice). Applied to the next session.
-    @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
+    /// The brain writes for the ear when it is on, so turning it on starts
+    /// the session again; never while a task runs. Off silences it at once.
+    @Published var voiceOn: Bool {
+        didSet {
+            defaults.set(voiceOn, forKey: "voiceOn")
+            speechChanged()
+            captureChanged(voiceOn && !oldValue && !tasks.contains { $0.state == "active" })
+        }
+    }
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
@@ -405,7 +413,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Freefall. Hold the talk keys and tell me what to do."
+    static let testReplyText = "Hi, it's Friday. What can I do for you?"
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {

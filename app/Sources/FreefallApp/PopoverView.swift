@@ -161,12 +161,24 @@ struct PopoverView: View {
                 Text(statusText.0).font(T.caption).foregroundStyle(P.ink2)
             }
             .accessibilityElement(children: .combine)
+            if Freefall.voiceOutput { speakerButton }
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.system(size: 13)).foregroundStyle(P.ink2).frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Settings")
         }
+    }
+
+    /// Speak replies, one click away: for a meeting, or a quiet room.
+    var speakerButton: some View {
+        Button { state.voiceOn.toggle() } label: {
+            Image(systemName: state.voiceOn ? "speaker.wave.2.fill" : "speaker.slash").font(.system(size: 12))
+                .foregroundStyle(state.voiceOn ? P.canopy : P.ink2).frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(state.voiceOn ? "Stop speaking replies" : "Speak replies")
+        .help(state.voiceOn ? "Friday answers out loud. Click for answers on screen only" : "Answers on screen only. Click to hear them")
     }
 
     var askField: some View {
