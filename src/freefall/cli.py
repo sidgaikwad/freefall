@@ -1818,7 +1818,7 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo", "kokoro:82m"],
+        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo", "kokoro:82m", "campplus:en"],
     )
     speech.set_defaults(func=cmd_speech_model)
     voice = sub.add_parser("voice", help="Freefall's own voice for the app: JSON lines in, sound out (audio/local_voice.py)")
@@ -2235,7 +2235,7 @@ def cmd_speech_model(args):
         print("missing", flush=True)
         return 0
     runtime = local_speech.runtime_available()
-    if args.action == "status" and args.model in local_speech.VOICES:
+    if args.action == "status" and args.model in {**local_speech.VOICES, **local_speech.SPEAKERS}:
         from .audio import local_voice
 
         why = local_voice.problem(args.model)

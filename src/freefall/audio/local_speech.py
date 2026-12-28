@@ -227,8 +227,29 @@ VOICES = {
 }
 
 
+# Tells voices apart (audio/voice_match.py), so hands-free can answer one
+# person only. Handled like VOICES.
+SPEAKERS = {
+    "campplus:en": LocalModel(
+        "wespeaker-campplus-en-voxceleb",
+        "csukuangfj/speaker-embedding-models",
+        "7829dca2f727a909e19d85983779c16db91a8f98",
+        {
+            "model.onnx": (
+                "wespeaker_en_voxceleb_CAM++.onnx",
+                29281675,
+                "00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833",
+            ),
+        },
+        "wespeaker",
+        "fp32",
+        ("en",),
+    ),
+}
+
+
 def entry(spec: str) -> LocalModel:
-    return MODELS.get(spec) or VOICES[spec]
+    return MODELS.get(spec) or VOICES.get(spec) or SPEAKERS[spec]
 
 
 def is_local(spec: str) -> bool:
