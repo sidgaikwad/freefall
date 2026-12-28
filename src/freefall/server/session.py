@@ -14,7 +14,7 @@ from dataclasses import asdict, replace
 from io import BytesIO
 from pathlib import Path
 
-from .. import __version__, draw, instant
+from .. import __version__, draw, instant, vitals
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local, voice_stays_local
@@ -1679,6 +1679,8 @@ class Session:
                 not self.private_capture or routine.target != self.target_app or (mode or self.mode) == "guide"
             ):
                 raise ValueError("share the routine's target app in an acting mode or dry-run")
+        if routine is None and key is None and provider is None and (parts := self.vitals_asked(text)):
+            return self.start_instant(text, instant.Intent("vitals", text=parts), mode, decider, user=user)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -1758,6 +1760,8 @@ class Session:
             return False
         if provider is not None:
             return True
+        if self.vitals_asked(text):
+            return False
         front = self.state.get("frontmost_app")
         app = self.target_app or (front if isinstance(front, str) else None)
         now = self.clock.now()
@@ -2028,6 +2032,9 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds) as deadline:
                 self.task_deadline = deadline  # a Drive ask's wait is added to it
                 await self.fresh(allow_held=True)
+                if self.same_computer and vitals.mentioned(t.title):
+                    now = await asyncio.to_thread(vitals.sentence)
+                    b.hints.append(f"This computer right now, already read for you (no app to open for it): {now}")
                 self.planning = b
                 try:
                     if routine is None:
@@ -2463,8 +2470,44 @@ class Session:
         self.stopped.discard(t.id)
         self.asked.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        run = self.run_vitals(t, intent.text) if intent.kind == "vitals" else self.run_instant(t, intent, decider)
+        self.job = asyncio.create_task(run)
         return self.describe(t)
+
+    @property
+    def same_computer(self) -> bool:
+        """The client is on this computer for certain: the app that started
+        the brain, or the brain's own local session."""
+        return self.owner or self.local
+
+    def vitals_asked(self, text) -> str | None:
+        return vitals.asked(text) if self.same_computer and isinstance(text, str) else None
+
+    async def run_vitals(self, t, parts):
+        """"Check my computer vitals": read here and said, with no model, no
+        screenshot and no input."""
+        status = "stopped"
+        try:
+            self._log_task_start(t.id, instant="vitals")
+            await self.publish_tasks()
+            said = await asyncio.to_thread(vitals.sentence, parts)
+            await self.emit("say", text=said)
+            self.tasks.note(said, t.id)
+            self.remember(t, said)
+            status = "done"
+        except asyncio.CancelledError:
+            await self._cancelled_job(t)
+            raise
+        except Exception as exc:
+            status = "error"
+            await self.task_crashed(t, exc)
+        finally:
+            if self.telemetry:
+                self._log_instant("vitals", status, ())
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
 
     async def pointer_px(self, frame):
         """The pointer sent with this request (push to talk), in `frame`

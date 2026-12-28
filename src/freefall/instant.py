@@ -191,7 +191,7 @@ class TableChanged(InstantError):
 
 @dataclass(frozen=True)
 class Intent:
-    kind: str  # open | scroll | press | click | type | repeat | element
+    kind: str  # open | scroll | press | click | type | repeat | element | vitals (vitals.py)
     text: str = ""  # open: the name; type: the text; element: the name the user said
     keys: tuple[str, ...] = ()
     dx: int = 0
