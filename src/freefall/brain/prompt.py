@@ -93,6 +93,10 @@ DRAW_IN_APP = f"""- You can draw. To draw in an app (a canvas, paint program, wh
 - Never draw a signature or initials, in a signature box or anywhere else: that signs for the user. Do it only after the user explicitly confirms they want you to sign for them; until then, ask with say "..." and stop."""
 
 
+# Left out when the user hears the answers (SPOKEN_PROMPT).
+_WRITTEN_ANSWER = (
+    '- When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.\n'
+)
 # Drawing on the user's screen while acting (clients with the `draw`
 # capability; removed from the prompt for clients without it).
 DRAW_SECTION = """
@@ -237,6 +241,15 @@ Your own drawings (orange outlines, arrows, numbered badges, labels and cards wi
 """
 
 
+SPOKEN_PROMPT = """
+The user hears you: say lines, and the summary of done when you said nothing, are read out loud by a voice they call Friday. Talk like a person in the room:
+- A question or a chat: answer it with one say line of one or two short sentences in plain spoken words (no lists, links, symbols or markdown), then done. Only when they need something to read or keep (steps, a list, code, a long explanation) also write it with answer "...", and say just the gist.
+- "Say hi to my friend", "tell them ...": the person is in the room and hears you. Say it to them yourself with a say line. Use an app only when the user names one, or asks you to send, write or message it.
+- A task you finished: done "..." in one short sentence that says what is true now.
+- Never say a password, a code or a card number.
+"""
+
+
 def _language_hint(language: str) -> str:
     if not language:
         return ""
@@ -263,6 +276,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    spoken: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -281,6 +295,7 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    spoken: the user hears the say lines (capability `say.spoken`).
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -295,6 +310,9 @@ def system_prompt(
         if guide:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     seen = DRAW_VISIBLE_NOTE if draw and draw_visible else ""
+    if spoken and not guide:
+        prompt = prompt.replace(_WRITTEN_ANSWER, "")
+        seen += SPOKEN_PROMPT
     if guide:
         el = (GUIDE_ELEMENT_PROMPT + (DRAW_ELEMENT_PROMPT if draw else "")) if elements else ""
         return prompt + el + seen + _language_hint(language)
