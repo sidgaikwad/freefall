@@ -1812,15 +1812,17 @@ def build_parser() -> argparse.ArgumentParser:
         "FREEFALL_DECIDER / FREEFALL_STT or --decider / --stt), never just because its key is set",
     )
     serve.set_defaults(func=cmd_serve)
-    speech = sub.add_parser("speech-model", help="on-device speech-to-text: download, check or remove the model")
+    speech = sub.add_parser("speech-model", help="on-device speech-to-text and voice: download, check or remove the model")
     speech.add_argument("action", choices=["install", "status", "remove"])
     speech.add_argument(
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo", "kokoro:82m"],
     )
     speech.set_defaults(func=cmd_speech_model)
+    voice = sub.add_parser("voice", help="Freefall's own voice for the app: JSON lines in, sound out (audio/local_voice.py)")
+    voice.set_defaults(func=cmd_voice)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -2233,6 +2235,14 @@ def cmd_speech_model(args):
         print("missing", flush=True)
         return 0
     runtime = local_speech.runtime_available()
+    if args.action == "status" and args.model in local_speech.VOICES:
+        from .audio import local_voice
+
+        why = local_voice.problem(args.model)
+        print(args.model, "missing" if why else "ready", flush=True)
+        if why:
+            print(why, file=sys.stderr)
+        return 0
     if args.action == "status":
         if not local_speech.python_supported():
             print("unavailable", flush=True)
@@ -2266,6 +2276,12 @@ def cmd_speech_model(args):
         return 1
     print("ready", flush=True)
     return 0
+
+
+def cmd_voice(args):
+    from .audio import local_voice
+
+    return local_voice.serve()
 
 
 def cmd_mcp(args):

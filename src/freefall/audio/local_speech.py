@@ -185,6 +185,51 @@ MODELS = {
 }
 DEFAULT = "parakeet:v3"
 
+# Voices Freefall speaks with (audio/local_voice.py). Downloaded, checked and
+# removed like the models above; never offered as speech-to-text.
+VOICES = {
+    "kokoro:82m": LocalModel(
+        "kokoro-82m-v1.0-fp16",
+        "onnx-community/Kokoro-82M-v1.0-ONNX",
+        "1939ad2a8e416c0acfeecc08a694d14ef25f2231",
+        {
+            "tokenizer.json": ("tokenizer.json", 3497, "77a02c8e164413299b4b4c403b14f8e0e1c1b727db4d46a09d6327b861060a34"),
+            "af_heart.bin": (
+                "voices/af_heart.bin",
+                522240,
+                "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b",
+            ),
+            "af_bella.bin": (
+                "voices/af_bella.bin",
+                522240,
+                "f69d836209b78eb8c66e75e3cda491e26ea838a3674257e9d4e5703cbaf55c8b",
+            ),
+            "bf_emma.bin": (
+                "voices/bf_emma.bin",
+                522240,
+                "669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73",
+            ),
+            "bf_isabella.bin": (
+                "voices/bf_isabella.bin",
+                522240,
+                "3754352c4aaa46d17f27654ab7518d65b62ad6163a0f55a5f4330c2da2c4e94f",
+            ),
+            "model.onnx": (
+                "onnx/model_fp16.onnx",
+                163234740,
+                "ba4527a874b42b21e35f468c10d326fdff3c7fc8cac1f85e9eb6c0dfc35c334a",
+            ),
+        },
+        "kokoro",
+        "fp16",
+        ("en",),
+    ),
+}
+
+
+def entry(spec: str) -> LocalModel:
+    return MODELS.get(spec) or VOICES[spec]
+
 
 def is_local(spec: str) -> bool:
     return spec in MODELS
@@ -214,7 +259,7 @@ def models_root() -> Path:
 
 
 def model_dir(spec: str) -> Path:
-    return models_root() / MODELS[spec].folder
+    return models_root() / entry(spec).folder
 
 
 def other_copies() -> list[Path]:
@@ -262,7 +307,7 @@ def downloaded(exclude: str = "") -> str | None:
 def installed(spec: str) -> bool:
     """Sizes only: the hashes were checked when the files were written."""
     folder = model_dir(spec)
-    for name, (_, size, _) in MODELS[spec].files.items():
+    for name, (_, size, _) in entry(spec).files.items():
         # A concurrent removal can race separate checks for type and size.
         try:
             info = (folder / name).stat()
@@ -300,7 +345,7 @@ def install(
     its hash matched, so a stopped download never looks installed."""
     import httpx  # only a download needs it; the brain imports this module at start
 
-    model = MODELS[spec]
+    model = entry(spec)
     folder = model_dir(spec)
     try:
         folder.mkdir(parents=True, exist_ok=True)
