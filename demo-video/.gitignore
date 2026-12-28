@@ -1,0 +1,8 @@
+recording/
+assets/footage/
+assets/audio/
+renders/
+snapshots/
+.hyperframes/
+node_modules/
+.transcode-cache/
