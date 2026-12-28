@@ -156,6 +156,11 @@ public final class ClientSession {
     private var planning = false
     /// A line of the current task was spoken.
     private var spoke = false
+    /// A command of the current task ran, or tried to.
+    private var acted = false
+    /// The task is only being thought about: nothing of it touched the Mac, so
+    /// the user and Freefall do not share the mouse yet.
+    var onlyThinking: Bool { activeTaskID != nil && !acted && !inputUnfinished }
     /// The open question whose yes is kept: its id and kind.
     private var remembers: [String: String] = [:]
     private var takeoverPending = false
@@ -412,6 +417,7 @@ public final class ClientSession {
             let t = makeTap(clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
+            t.onlyThinking = { [weak self] in self?.onlyThinking ?? false }
             t.onDecision = { [weak self] d, input in
                 DispatchQueue.main.async {
                     // The kind of event only, never which key or where.
@@ -1158,6 +1164,7 @@ public final class ClientSession {
             if t.task_id != activeTaskID {
                 activeTaskID = t.task_id
                 spoke = false
+                acted = false
                 executor.resetOpenedApps()
                 if t.startedByUser { speaker?.prepare() }
             }
@@ -1832,6 +1839,7 @@ public final class ClientSession {
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
+        acted = true
         // The user can see that Freefall acts, and Stop it.
         if IndicatorWatch.check(.command) { events.log("indicator miss: cmd \(id: cmd.cmd_id), \(public: IndicatorWatch.counts)") }
         // An Insert's `type` line, checked before any backend is picked.

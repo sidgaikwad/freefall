@@ -77,6 +77,45 @@ import Testing
         }
     }
 
+    /// "How are you?" with a hand on the mouse is still answered: until the
+    /// task does something on the Mac, only motion is no takeover. From its
+    /// first command on, and for the next task again, the old rule holds.
+    @MainActor @Test func movingTheMouseDoesNotCancelAQuestion() {
+        var cfg = SessionConfig()
+        cfg.brainURL = URL(string: "ws://127.0.0.1:9/v1/session")!
+        cfg.mode = .drive
+        cfg.driveConsent = false  // no command can reach the Mac from this test
+        cfg.captureEnabled = false
+        let session = ClientSession(config: cfg)
+        session.makeTap = { Self.tap($0, enabled: true) }
+        session.requestPostAccess = { true }
+        session.start()
+        var at = session.clock.now()
+        func moved() -> Bool {
+            at += 1
+            return (0..<5).map { session.tap!.handle(.init(kind: .mouseMove, time: at + Double($0) * 0.01, x: Double($0) * 30, y: 0)) }
+                .contains(.interrupt)
+        }
+        func task(_ id: UInt64) {
+            session.handle(Envelope(type: EventType.taskUpdated, ts: 0, data: [
+                "task_id": .number(Double(id)), "title": .string("How are you?"), "state": .string("active"), "origin": .string("user"),
+            ]))
+            session.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Thinking")]))
+        }
+        task(1)
+        #expect(session.acceptsTakeover && session.onlyThinking && !moved())
+        for kind in [ObservedInput.Kind.mouseDown, .scroll, .mouseDrag, .keyDown] {
+            #expect(session.tap!.handle(.init(kind: kind, time: at + 0.5)) == .interrupt)
+        }
+        session.handle(Envelope(type: EventType.commands, ts: 0, data: [
+            "cmds": .array([.object(["cmd_id": .string("c1"), "line": .string("wait 1"), "mode": .string("drive")])]),
+        ]))
+        #expect(!session.onlyThinking && moved())
+        task(2)
+        #expect(session.onlyThinking && !moved())
+        session.close()
+    }
+
     /// Background never asks for either (no prompt outside Drive).
     @MainActor @Test func backgroundAsksForNothing() {
         var cfg = SessionConfig()
