@@ -166,3 +166,23 @@ def test_it_asks_once_when_it_sends_and_not_when_it_opens():
     assert brain._code_session_verdict(parse_line('open "https://example.com"'), risky) == risky
     always = Verdict("confirm", "always asks: a payment", force=True)
     assert brain._code_session_verdict(opens, always) == always
+
+
+def test_in_background_mode_the_app_in_front_does_not_excuse_it():
+    """Background keys go to the Claude app while another app is in front."""
+    brain, _, asked, _ = _brain(["press return\n", 'done "ok"\n'], answers=[True], background=True)
+    brain._code_session = True
+    brain.frontmost_app = lambda: "Google Chrome"
+    asyncio.run(brain.run("summarize these repositories"))
+    assert [why for _, why in asked] == [SEND_CODE_ASK]
+
+
+def test_a_correction_still_asks_about_the_message_that_waits():
+    """ "No, the second one": the task that goes on is a new one."""
+    first, *_ = _brain([""])
+    first._code_session = True
+    brain, _, asked, _ = _brain(["press return\n", 'done "ok"\n'], answers=[True])
+    brain.carry_sends(first)
+    brain.frontmost_app = lambda: "Claude"
+    asyncio.run(brain.run("the second one (about: summarize these repositories)"))
+    assert [why for _, why in asked] == [SEND_CODE_ASK]

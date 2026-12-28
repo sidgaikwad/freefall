@@ -370,6 +370,7 @@ def test_only_a_routine_step_s_miss_carries_over(monkeypatch):
 
     class Earlier:
         _sent = []
+        _code_session = False
 
         def __init__(self, missed):
             self._not_found = missed

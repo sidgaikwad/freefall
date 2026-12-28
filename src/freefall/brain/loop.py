@@ -4340,8 +4340,10 @@ class Brain:
 
     def carry_sends(self, earlier: "Brain") -> None:
         """A routine that hands off to the planner gets a new brain: the
-        sends the routine ran count as sent in an earlier turn."""
+        sends the routine ran count as sent in an earlier turn. A message
+        that waits in a new Claude Code session still asks before it goes."""
         self._sent = [(0, key) for _, key in earlier._sent] + self._sent
+        self._code_session = self._code_session or earlier._code_session
 
     def _resend_verdict(self, cmd: Command, v: Verdict, sends: tuple[str, str, str] | None) -> Verdict:
         """A send asks the user first, even with confirmations off, when an
@@ -4380,7 +4382,7 @@ class Brain:
             return replace(v, action="allow")
         if not self._code_session or v.action == "deny":
             return v
-        front = self.frontmost_app()
+        front = None if self.cfg.background else self.frontmost_app()  # Background keys go to an app behind it
         if front and not same_app(CLAUDE_APP, front):
             return v
         a = cmd.args
