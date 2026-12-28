@@ -736,6 +736,11 @@ public final class ClientSession {
             message = "Screen capture failed. Try reconnecting."
         }
         events.log("capture failed: \(public: cause.domain) (\(public: cause.code))")
+        // Freefall was opened while the display slept: there is nothing to
+        // capture yet. The display comes back by itself, so this waits for it
+        // like a restart, and says nothing.
+        let noDisplay = cause.domain == "Freefall" && cause.code == 1
+        if noDisplay, captureRestarts == 0 { captureRestarts = 1 }
         if captureRestarts > 0, permitted, !closed, !sharingStoppedByUser {
             // Restarting after a system stop: the display may sleep or not be
             // back yet. Try again instead of reporting what the user cannot
@@ -745,7 +750,7 @@ public final class ClientSession {
                 return
             }
             scheduleCaptureRestart(of: source, why: "capture: restart failed")
-            guard captureRestarts > 6 else { return }
+            guard captureRestarts > 6, !noDisplay else { return }
         }
         // Launching any app can trigger a retry in Private mode.
         guard lastCaptureFailure != message else { return }

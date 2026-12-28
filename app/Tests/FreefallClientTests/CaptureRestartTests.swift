@@ -76,6 +76,37 @@ import ScreenCaptureKit
         session.close()
     }
 
+    /// Freefall opened while the display slept: the first start finds no
+    /// display. It used to give up for good, so every request failed with "no
+    /// frames captured" until Freefall was opened again.
+    @Test func aFirstStartWithNoDisplayIsTriedAgainAndStartsWhenItWakes() {
+        let session = ClientSession(config: SessionConfig())
+        let c = session.newCapturer()
+        session.capturer = c
+        session.capturing = true
+        var logs: [String] = []
+        var errors: [String] = []
+        session.events.log = { logs.append($0.text) }
+        session.events.error = { errors.append($0.code) }
+        let none = NSError(domain: "Freefall", code: 1)
+
+        for _ in 0..<9 { session.captureStartFailed(c, error: none, permitted: true) }  // a long sleep
+        #expect(session.captureRestart != nil && !session.capturing && errors.isEmpty)
+
+        session.screensWoke()
+        #expect(session.captureRestart != nil && errors.isEmpty)
+        #expect(logs.last == "capture: the displays woke; restarting in 1 s")
+        session.close()
+
+        // Without Screen Recording the user has to act: said at once, as before.
+        let blocked = ClientSession(config: SessionConfig())
+        let b = blocked.newCapturer()
+        blocked.capturer = b
+        blocked.events.error = { errors.append($0.message) }
+        blocked.captureStartFailed(b, error: none, permitted: false)
+        #expect(blocked.captureRestart == nil && errors == ["Check Screen Recording permission"])
+    }
+
     /// Locking the Mac (#2351): a restart while locked waits, and unlocking
     /// restarts within a second. The lock observers go with the session.
     @Test func unlockingRestartsACaptureThatFailedWhileLocked() {
