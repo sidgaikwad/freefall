@@ -87,6 +87,12 @@ def parse(text: str) -> Heard | None:
     return None
 
 
+def _other_talk(text: str) -> bool:
+    """The start of a sentence that does not begin with the name."""
+    said = [w for w, *_ in _words(text)]
+    return len(said) >= 3 and NAME not in said[:3]
+
+
 def goes_on(request: str) -> bool:
     """The pause came in the middle: "open Chrome and search for"."""
     words = _words(request)
@@ -201,9 +207,14 @@ class WakeListener:
             await self._failed(exc)
 
     async def _check(self, sentence: int, pcm: bytes) -> None:
-        heard = parse(clean_transcript(await self._transcribe(pcm)))
-        if heard is None or sentence != self._sentence or self._began is None:
-            return  # not for Freefall, or it ended meanwhile: the whole sentence is read next
+        text = clean_transcript(await self._transcribe(pcm))
+        if sentence != self._sentence or self._began is None:
+            return  # it ended meanwhile: the whole sentence is read next
+        heard = parse(text)
+        if heard is None:
+            if _other_talk(text):
+                self._checks.clear()  # read once more, at its end
+            return
         if heard.request:  # "Friday" alone may still go on about the day
             self._ours = True
             await self._listen()

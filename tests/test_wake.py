@@ -175,6 +175,11 @@ def test_requests_one_after_the_other():
     assert r.requests == ["open Mail", "stop"]
 
 
+def test_other_talk_is_read_twice_at_most():
+    r = room("so what did you do at the weekend with all of your friends")
+    assert r.read == 2
+
+
 def test_silence_is_never_read():
     r = room(30.0)
     assert r.read == 0
