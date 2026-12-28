@@ -199,7 +199,10 @@ class WireGate(SafetyGate):
 
     @property
     def code_send(self):
-        return getattr(self.s, "code_send", None)
+        """The remembered yes is for what the user asks: a task another
+        program or the model started asks every time (None)."""
+        s = self.s
+        return getattr(s, "code_send", None) if getattr(s, "current", None) in getattr(s, "user_tasks", ()) else None
 
     asked_cmd = None  # the last command the user was asked about
 

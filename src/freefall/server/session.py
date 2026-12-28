@@ -131,6 +131,10 @@ CUT_IN_HINT = (
     "it is on the screen now. Do what the user says now and go on from there; the rest of the earlier request still "
     "holds unless they said otherwise."
 )
+# What another program may say about a task it starts (MCP, the control socket).
+# Not start()'s own `hint` (words only the planner sees) or `key` (a task the
+# user asked for).
+RUN_TASK_ARGS = frozenset({"text", "mode", "provider", "decider"})
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
 
@@ -3116,6 +3120,8 @@ class Session:
                 return dict(stopped=True)
             case "run_task":
                 args.pop("user", None)
+                if unknown := args.keys() - RUN_TASK_ARGS:
+                    raise ValueError(f"run_task takes no {', '.join(sorted(unknown))}")
                 # The caller names where frames go only within what the user
                 # configured (public #957): anything else is refused, never
                 # swapped for another backend.
