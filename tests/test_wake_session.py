@@ -197,3 +197,16 @@ def test_a_sentence_from_the_open_microphone_cuts_in(monkeypatch):
         assert "(about: find gaming channels)" in await told(planner, 2)
 
     cutting_in(monkeypatch, steps)
+
+
+def test_a_follow_up_sees_the_list_the_task_before_it_answered_with(monkeypatch):
+    async def steps(ws, s, planner):
+        s.memory = "The user likes short answers."
+        t = s.tasks.add("list the trending repositories")
+        s.remember(t, "listed; the answer it showed: " + "owner/repository, " * 60 + "last/one")
+        await s.start("take that list to a new session", user=True)
+        assert "last/one" in await told(planner, 1)
+        s.remember(t, "done")
+        assert len(s._history[0][3]) == 400, "only the newest stays long"
+
+    cutting_in(monkeypatch, steps)

@@ -1593,7 +1593,9 @@ class Session:
             self._history.clear()
             return
         _ = self.history  # expire first
-        self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[:400], t.id in self.user_tasks))
+        # Only the newest keeps a long answer: that is the one "that list" means.
+        self._history = [(at, mode, asked, end[:400], user) for at, mode, asked, end, user in self._history]
+        self._history.append((self.clock.now(), self.mode, t.title[:300], outcome[:1500], t.id in self.user_tasks))
         del self._history[:-TASK_HISTORY]
 
     def turn_busy(self):
@@ -2055,6 +2057,8 @@ class Session:
             else:
                 said = " ".join(b.said[-2:])
                 outcome = result.summary or said or result.status
+                if getattr(b, "_answered", False) and (answer := max(b.said, key=len)) not in outcome:
+                    outcome += f"; the answer it showed: {answer}"  # "take that list and ..."
                 if result.status != "done":
                     outcome = (
                         f"not finished ({result.status}); {outcome}"
