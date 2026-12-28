@@ -1,6 +1,7 @@
 import Foundation
 
-/// An app, plain folder, web link or mail draft.
+/// An app, plain folder, web link, mail draft or a new Claude Code session with
+/// a message written in it.
 ///
 /// Pure: the file system is injected, so tests need no real apps. Paths
 /// resolve only to existing plain folders (never a file, a package or a
@@ -18,11 +19,33 @@ public enum OpenTarget: Equatable, Sendable {
         case invalid = "open_invalid_url"
     }
 
+    /// A new session in the Claude app. Its links do more than that (sign in,
+    /// resume a session, open a folder), and none of it is allowed here: only
+    /// an empty session, or one with a message that is written, not sent.
+    public static let codeSession = "claude://code/new"
+    public static let maxCodeSessionChars = 8000
+
+    public static func isCodeSession(_ url: URL) -> Bool { url.scheme?.lowercased() == "claude" }
+
+    private static func codeSessionURL(_ text: String) throws -> URL {
+        guard text == codeSession || text.hasPrefix(codeSession + "?q="), text.count <= maxCodeSessionChars,
+              let url = URL(string: text, encodingInvalidCharacters: false),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.fragment == nil,
+              (parts.queryItems ?? []).allSatisfy({ item in
+                  item.name == "q" && item.value?.isEmpty == false && item.value?.unicodeScalars.allSatisfy {
+                      $0 == "\n" || !CharacterSet.controlCharacters.contains($0)
+                  } == true
+              }), (parts.queryItems ?? []).count == (text == codeSession ? 0 : 1)
+        else { throw LinkError.invalid }
+        return url
+    }
+
     /// A refused scheme never falls through to an application lookup.
     public static func linkURL(_ name: String) throws -> URL? {
         let text = name.trimmingCharacters(in: .whitespaces)
         guard text.range(of: #"^[a-zA-Z][a-zA-Z0-9+.-]*:"#, options: .regularExpression) != nil else { return nil }
         let scheme = text.prefix { $0 != ":" }.lowercased()
+        if scheme == "claude" { return try codeSessionURL(text) }
         guard ["http", "https", "mailto"].contains(scheme) else { throw LinkError.scheme }
         guard text.count <= 200, !text.contains("\\"),
               let decoded = text.removingPercentEncoding,

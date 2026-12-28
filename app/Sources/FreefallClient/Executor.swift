@@ -1307,7 +1307,7 @@ public final class Executor {
             if let url = try OpenTarget.linkURL(name) {
                 var browser: URL?
                 if targetApp != nil {
-                    guard url.scheme?.lowercased() != "mailto", let app = targetBrowser() else {
+                    guard url.scheme?.lowercased() != "mailto", !OpenTarget.isCodeSession(url), let app = targetBrowser() else {
                         return fail("off_target_app")
                     }
                     browser = app
@@ -1325,7 +1325,7 @@ public final class Executor {
         let kind: String
         switch target {
         case .link(let url, _):
-            kind = url.scheme?.lowercased() == "mailto" ? "draft" : "url"
+            kind = url.scheme?.lowercased() == "mailto" || OpenTarget.isCodeSession(url) ? "draft" : "url"
         case .app(let path):
             kind = "app"
             if !isTargetApp(path) { return fail("off_target_app") }
@@ -1376,6 +1376,11 @@ public final class Executor {
         if forward, case .app(let path) = target, let pid = runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
+        }
+        // A new Claude Code session too: Return, which sends its message, then
+        // waits for the Claude app to be the one in front.
+        if forward, case .link(let url, _) = target, OpenTarget.isCodeSession(url), let path = defaultHandler(url)?.path {
+            observed["opened_app"] = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
         }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: observed)
     }

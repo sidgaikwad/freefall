@@ -106,6 +106,35 @@ import Testing
         #expect(opens.calls.isEmpty)
     }
 
+    /// The Claude app's links also sign in, resume sessions and open folders:
+    /// only a new session, with a message or without, gets through.
+    @Test func onlyANewClaudeCodeSessionReachesTheClaudeApp() throws {
+        let opens = Opens()
+        let e = executor(.drive, opens: opens)
+        e.defaultHandler = { _ in URL(fileURLWithPath: "/Applications/Claude.app") }
+        for address in ["claude://code/new", "claude://code/new?q=Summarize%20these%3A%0A1.%20a%2Fb"] {
+            let url = try #require(URL(string: address))
+            let out = e.execute(.open(target: address), mapping: nil)
+            #expect(out.ok && out.observed == ["open": "draft", "opened_app": "Claude"], "\(address)")
+            #expect(opens.calls.last?.0 == .link(url: url, browser: nil))
+        }
+        #expect(e.postedCount == 0)
+        opens.calls = []
+        for address in ["claude://code/new?folder=/Users", "claude://code/new?q=hi&folder=/Users", "claude://code/new?q=",
+                        "claude://code/new?q=hi&q=there", "claude://code/new?prompt=hi", "claude://code/new#q=hi",
+                        "claude://code/new?q=a%00b", "claude://code/new/x?q=hi", "claude://code/continue?session=last",
+                        "claude://login/google-auth?code=1", "claude://claude.ai/new?q=hi", "claude:hello",
+                        "claude://code/new?q=" + String(repeating: "a", count: 8000)] {
+            #expect(e.execute(.open(target: address), mapping: nil).error == "open_invalid_url", "\(address.prefix(60))")
+        }
+        let shared = executor(.drive, target: "Test Browser", opens: opens)
+        shared.targetBrowser = { URL(fileURLWithPath: "/Applications/Test Browser.app") }
+        #expect(shared.execute(.open(target: "claude://code/new?q=hi"), mapping: nil).error == "off_target_app")
+        #expect(opens.calls.isEmpty)
+        let long = "claude://code/new?q=" + String(repeating: "a", count: 3000)
+        #expect(CommandParser.parse("open \"\(long)\"")?.result == .command(.open(target: long)))
+    }
+
     @Test func openFollowsTheMode() {
         let opens = Opens()
         // Dry-run resolves and reports, opens nothing.

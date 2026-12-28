@@ -308,7 +308,8 @@ public enum CommandParser {
                 return ok(.type(text: text))
             case "open":
                 let printable = !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
-                guard !text.trimmingCharacters(in: .whitespaces).isEmpty, text.count <= maxOpenChars, printable else {
+                let most = text.hasPrefix(OpenTarget.codeSession) ? OpenTarget.maxCodeSessionChars : maxOpenChars
+                guard !text.trimmingCharacters(in: .whitespaces).isEmpty, text.count <= most, printable else {
                     return bad("open needs an app or folder name (1-\(maxOpenChars) printable chars)")
                 }
                 return ok(.open(target: text))
