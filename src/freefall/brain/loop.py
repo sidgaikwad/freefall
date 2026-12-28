@@ -91,6 +91,7 @@ from ..safety.gate import (
     risky,
     search_or_address_field,
     secure_field,
+    terminal_view,
     text_field,
     text_input,
     typed_key,
@@ -648,6 +649,19 @@ TASK_COMMIT_ASK = "This task will "
 # A new Claude Code session (`open "claude code: ..."`, _code_session_verdict).
 CLAUDE_APP = "Claude"
 SEND_CODE_ASK = "Send this message to Claude Code"
+# The same question where the app remembers the yes (SafetyGate.code_send): it
+# says so, since the next message goes without it.
+SEND_CODE_ONCE = SEND_CODE_ASK + " (asks only once)"
+# A request to tell Claude something, as said or as speech recognition writes
+# it ("cloud", "clod"). Only the user's own words count, never the screen's.
+NAMES_CLAUDE = re.compile(r"\b(cl(?:au|ou|aw|o)de?)\b", re.I)
+# Why a Return asks when only a score or an unknown focus speaks against it.
+# In a session this task just opened the focus is the message it wrote there.
+ONLY_UNKNOWN = re.compile(r"risk [\d.]+ >= [\d.]+|(always asks: )?the focused element is unknown")
+CARD_NUMBER = re.compile(r"(?:\d[ -]?){13,19}")
+TELLS = re.compile(
+    r"\b(tell|ask|say|type|write|send|message|prompt|paste|reply|session|chat)(?:s|ed|ing)?\b", re.I
+)
 CODE_COMMITS = re.compile(r"\b(start|run|queue|allow\w*|approve\w*|accept\w*|yes|confirm|continue|proceed|ok)\b", re.I)
 COMMIT_KINDS = (
     (re.compile(r"\b(reply|replies|respond|répondre|réponds|responder|antworte)\b", re.IGNORECASE), "send a reply"),
@@ -1149,6 +1163,10 @@ class Brain:
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self._code_session = False  # this task opened a new Claude Code session (_code_session_verdict)
+        # A message of this task waits unsent in the Claude app (_code_step):
+        # "link" in a session it just opened, "typed" in a field, "" none.
+        self._code_draft = ""
+        self._from_claude = False  # the Claude app was in front when the task was asked
         # Every input line this run sent to the executor, with its result:
         # whether a task only opened apps (Session.front_after_open_only).
         self.acted: list[tuple[Command, ExecResult]] = []
@@ -2957,6 +2975,7 @@ class Brain:
             focused = self._focused()
         cmd = self._snap(cmd)
         sends = self._send_key(cmd, focused) if self._sends(cmd, focused) else None
+        code_step = self._code_step(cmd)
         if cmd.verb == "point":
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
@@ -3237,6 +3256,10 @@ class Brain:
             self._last_open_url = None
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
+        if res.error is None:
+            self._note_code_draft(cmd, code_step)
+        elif cmd.verb in MUTATING:
+            self._code_draft = ""  # it may have run: the next Return asks
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
@@ -4376,10 +4399,22 @@ class Brain:
         Send, or that nothing names. It holds for the rest of the task, so
         Freefall never answers for the user when Claude Code asks to run
         something. Opening the session sends nothing, so a risk score alone
-        (a task that says "send") does not ask there too."""
+        (a task that says "send") does not ask there too.
+
+        In the Mac app the first yes is remembered (SafetyGate.code_send),
+        for one thing only: writing and sending the message the user asked to
+        give to Claude (_code_step). Every other line asks as before, and so
+        does one that always asks (a card number, a second send)."""
         opens = cmd.verb == "open" and cmd.args["text"].startswith(CODE_SESSION_LINK)  # as sent, never as written
         if opens and v.action == "confirm" and not v.force:
             return replace(v, action="allow")
+        step = self._code_step(cmd) if v.action == "confirm" or self._code_session else None
+        own = step == "send" and self._code_draft == "link" and ONLY_UNKNOWN.fullmatch(v.reason)
+        if step and v.action != "deny" and (own or not v.force):
+            if self.gate.code_send:
+                return replace(v, action="allow")
+            if step == "send":
+                return replace(v, action="confirm", reason=SEND_CODE_ONCE, force=True)
         if not self._code_session or v.action == "deny":
             return v
         front = None if self.cfg.background else self.frontmost_app()  # Background keys go to an app behind it
@@ -4394,6 +4429,70 @@ class Brain:
             keys = {a.get("key")} | set(a.get("keys", ())) if cmd.verb in ("press", "hold") else set()
             goes = presses_return(cmd, self.gate.held) or "space" in keys or self._return_send(cmd, []) is not None
         return replace(v, action="confirm", reason=SEND_CODE_ASK, force=True) if goes else v
+
+    def _claude_in_front(self) -> bool:
+        return (self.frontmost_app() or "").strip().casefold() == CLAUDE_APP.casefold()
+
+    def _code_step(self, cmd: Command) -> str | None:
+        """What a remembered yes covers: "write" (text typed in the Claude
+        app) or "send" (a plain Return, or the button named Send, while that
+        text waits). None for everything else: a Return with nothing of ours
+        waiting may answer what Claude Code asks, Cmd+Return and a button
+        named Allow or Run do, and a request about something else sends
+        Claude nothing."""
+        if getattr(self.gate, "code_send", None) is None or self.cfg.background or self.gate.held:
+            return None
+        task = getattr(self, "task", "") or ""
+        if not TELLS.search(task) or not (self._from_claude or NAMES_CLAUDE.search(task)) or not self._claude_in_front():
+            return None
+        a = cmd.args
+        if cmd.verb in ("type", "el_type"):
+            fields = [a.get("element")] if cmd.verb == "el_type" else self._focused()
+            text = a["text"]
+            plain = self._return_send(cmd, []) is None and redact(text) == text and not CARD_NUMBER.search(text)
+            return "write" if plain and self._message_field(fields) else None
+        if not self._code_draft or cmd.verb == "el_focus":
+            return None
+        if cmd.verb == "press":
+            focus = self._focused()  # nothing known: the verdict says so, and asks unless we just opened it
+            return "send" if list(a["keys"]) == ["return"] and (not focus or self._message_field(focus)) else None
+        names = [n for el in self._pressed(cmd) if isinstance(el, dict) for n in element_names(el)]
+        sends = any(SEND_TARGET.search(n) for n in names) and not any(CODE_COMMITS.search(n) for n in names)
+        return "send" if sends else None
+
+    @staticmethod
+    def _message_field(els: list) -> bool:
+        """Known text fields only, and not the terminal the Claude app can show."""
+        return bool(els) and all(
+            isinstance(el, dict)
+            and el.get("role") in TEXT_ROLES - {"AXSecureTextField", "password"}
+            and not terminal_view(el, None)
+            for el in els
+        )
+
+    def _pressed(self, cmd: Command) -> list[dict | None]:
+        """The elements a click, an element press or a focus lands on."""
+        a = cmd.args
+        if cmd.verb in ("el_press", "el_focus"):
+            return [a.get("element")]
+        return self._gate_hits(a["x"], a["y"]) if cmd.verb in ("click", "double") and "x" in a else []
+
+    def _note_code_draft(self, cmd: Command, step: str | None) -> None:
+        """After a line ran: does a message of this task still wait in the
+        Claude app? A click elsewhere may have changed the session, so only
+        one into a text field keeps it."""
+        if cmd.verb == "open":
+            text = cmd.args["text"]
+            link = text.startswith(CODE_SESSION_LINK)
+            if link:
+                self._code_draft = "link" if "?q=" in text else ""
+            elif text.strip().casefold() != CLAUDE_APP.casefold():
+                self._code_draft = ""
+        elif step == "write":
+            self._code_draft = self._code_draft or "typed"
+        elif cmd.verb in MUTATING and cmd.verb != "scroll":
+            if not self._message_field(self._pressed(cmd)):
+                self._code_draft = ""
 
     def _blind_commit_verdict(self, cmd: Command, v: Verdict) -> Verdict:
         """A pixel click the gate cannot name asks when it may send, submit
@@ -5205,6 +5304,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._from_claude = getattr(self.gate, "code_send", None) is not None and self._claude_in_front()
         self._commits_allowed = set()
         table_proof.new_run(self)
         start = self.clock.now()

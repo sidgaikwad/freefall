@@ -20,6 +20,7 @@ from ..brain.loop import (
     NO_ACKNOWLEDGEMENT,
     QUESTION_TASK,
     SEND_CODE_ASK,
+    SEND_CODE_ONCE,
     STOPPED_BEFORE_SEND,
     TASK_COMMIT_ASK,
     Brain,
@@ -196,6 +197,10 @@ class WireGate(SafetyGate):
     def mouse_held(self, held=()):
         return super().mouse_held(set(held) | self.reported_held())
 
+    @property
+    def code_send(self):
+        return getattr(self.s, "code_send", None)
+
     asked_cmd = None  # the last command the user was asked about
 
     async def ask(self, cmd, verdict):
@@ -217,8 +222,9 @@ class WireGate(SafetyGate):
             what = verdict.reason
         # Credentials, a signature, a payment or a second send: say which, it
         # asks even with confirmations off.
-        if verdict.reason == SEND_CODE_ASK:
-            what = SEND_CODE_ASK
+        once = verdict.reason == SEND_CODE_ONCE
+        if once or verdict.reason == SEND_CODE_ASK:
+            what = verdict.reason
         elif verdict.force and verdict.reason != target:
             what += f" ({verdict.reason})"
         approved = await s.request(
@@ -229,7 +235,10 @@ class WireGate(SafetyGate):
             cmd_id=s.cmd_id,
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
+            **({"remember": "code_send"} if once else {}),
         )
+        if once and approved is True:
+            s.code_send = True  # the app keeps it for the next session
         await s.label("Working")
         return approved is True
 

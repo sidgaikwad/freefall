@@ -24,7 +24,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["audio.wake", "ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream", "drive.ask", "target.switch", "activity.log"],
+  "x-capabilities": ["audio.wake", "ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream", "drive.ask", "target.switch", "activity.log", "confirm.remember"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "file_window_unreachable", "covered_by_window", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -156,6 +156,7 @@
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
+        "code_send_allowed": {"type": "boolean", "description": "The user's remembered yes to `remember: code_send` (ConfirmRequest). Counts only from the app that started the brain, with the capability confirm.remember."},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
@@ -525,7 +526,8 @@
         "confirm_id": {"type": "string"},
         "cmd_id": {"type": ["string", "null"]},
         "summary": {"type": "string"},
-        "countdown_s": {"type": "number"}
+        "countdown_s": {"type": "number"},
+        "remember": {"enum": ["code_send"], "description": "Only to clients whose session.create capabilities include confirm.remember. A yes also answers this kind of question from now on; the client keeps it and sends it back as code_send_allowed. code_send: a message the user asked to give to Claude Code."}
       },
       "examples": [{"confirm_id": "0004", "cmd_id": "0004", "summary": "press return (send)", "countdown_s": 60}]
     },

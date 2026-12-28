@@ -14,7 +14,7 @@ from test_drive_ask import ack, consent, planner, started
 from test_repeat_sends import _brain
 from test_server import client, frame, send
 
-from freefall.brain.loop import SEND_CODE_ASK
+from freefall.brain.loop import SEND_CODE_ASK, SEND_CODE_ONCE
 from freefall.brain.prompt import system_prompt
 from freefall.commands import Command, Rejected, parse_line, quote
 from freefall.open_links import code_message
@@ -70,16 +70,21 @@ def test_the_planner_is_told_on_a_mac_client_only():
     assert "claude code" not in system_prompt(platform="macos")
 
 
-def session_run(monkeypatch, approved):
+sessions, remembered = [], []  # of the runs below, newest last
+
+
+def session_run(monkeypatch, approved, **create):
     seen = []
     planner(monkeypatch, [["open " + quote(LIST)], ["press return", 'done "sent"'], ['done "sent"']], seen)
 
     async def run():
-        async with client(mode="background", capabilities=["ax.elements"], platform="macos") as (ws, s):
+        create.setdefault("capabilities", ["ax.elements"])
+        async with client(mode="background", platform="macos", **create) as (ws, s):
             w = started(s, ws)
             await consent(ws)
             await asyncio.sleep(0.05)
             await s.call("set_mode", mode="drive")
+            sessions.append(s)
             s.confirmations = False  # it asks even then
 
             async def pictures():
@@ -95,6 +100,7 @@ def session_run(monkeypatch, approved):
                 e = await w.until_any("computer.commands", "confirm.request", "task.updated", timeout=10)
                 if e["type"] == "confirm.request":
                     asks.append(e["data"]["summary"])
+                    remembered.append(e["data"].get("remember"))
                     await send(ws, "confirm.reply", confirm_id=e["data"]["confirm_id"], approved=approved)
                 elif e["type"] == "computer.commands":
                     c = e["data"]["cmds"][0]
@@ -186,3 +192,115 @@ def test_a_correction_still_asks_about_the_message_that_waits():
     brain.frontmost_app = lambda: "Claude"
     asyncio.run(brain.run("the second one (about: summarize these repositories)"))
     assert [why for _, why in asked] == [SEND_CODE_ASK]
+
+
+# The yes the Mac app remembers (SafetyGate.code_send): only for writing and
+# sending the message the user asked to give to Claude.
+
+TELL = "open a new cloud session and tell it to say hi"
+
+
+def told(*lines, task=TELL, allowed=True, front="Claude", draft="", risky=True, focus=None, answers=(True,) * 5, **cfg):
+    """One turn with these lines in the Claude app: the reasons it asked for."""
+    script = ["".join(f"{line}\n" for line in lines), 'done "ok"\n']
+    brain, _, asked, _ = _brain(script, answers=answers, confirmations=True, **cfg)
+    brain.gate.code_send = allowed
+    brain.gate.decider.answers["risk"] = 4 if risky else 0  # "send it" scores every line of the task
+    brain._code_session, brain._code_draft = bool(draft), draft
+    brain.frontmost_app = lambda: front
+    if focus is not None:
+        brain._focused = lambda: focus
+    asyncio.run(brain.run(task))
+    return [why for _, why in asked]
+
+
+def test_a_remembered_yes_covers_a_new_session_and_a_follow_up():
+    assert told("press return", draft="link") == []
+    assert told('type "make an image"', "press return", task="tell it to make an image and send it") == []
+    assert told('type "make an image"', "press return", task="ask Claude for an image", risky=False) == []
+
+
+def test_the_first_time_it_asks_and_says_that_it_asks_only_once():
+    assert told("press return", draft="link", allowed=False) == [SEND_CODE_ONCE]
+    assert told('type "make an image"', "press return", allowed=False)[-1] == SEND_CODE_ONCE
+    assert told("press return", draft="link", allowed=None) == [SEND_CODE_ASK]  # a client that cannot keep it
+
+
+@pytest.mark.parametrize("line", ["press cmd+return", "press space", 'type "yes\\n"', "click 40 40", "press shift+return"])
+def test_what_may_answer_claude_code_still_asks(line):
+    assert told(line, draft="link") != []
+
+
+def test_a_return_with_no_message_of_ours_waiting_still_asks():
+    assert told("press return") != []
+    assert told('type "hi"', "press return", "press return") != []  # the second may answer what Claude Code asks
+    assert told('type "hi"', "click 40 40", "press return") != []  # the click may have opened another session
+
+
+def test_it_needs_a_request_to_tell_claude_and_claude_in_front():
+    assert told('type "hi"', "press return", task="scroll down and read it to me") != []
+    assert told('type "hi"', "press return", front="Messages", task="tell Claude hi") != []
+    assert told('type "hi"', "press return", background=True) != []
+
+
+@pytest.mark.parametrize("secret", ["4242 4242 4242 4242", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"])
+def test_a_card_number_or_a_key_still_asks(secret):
+    assert told(f'type "{secret}"', "press return", task="tell Claude this") != []
+
+
+def test_an_unknown_focus_is_fine_only_for_the_session_just_opened():
+    """The Claude app can show a terminal, where Return runs a line."""
+    terminal = [{"role": "AXTextArea", "title": "Terminal input"}]
+    assert told("press return", draft="link", focus=[]) == []
+    assert told('type "ls"', "press return", focus=[]) != []
+    assert told('type "ls"', "press return", focus=terminal) != []
+    assert told("press return", draft="link", focus=terminal) != []
+
+
+def test_a_second_message_in_one_task_asks():
+    """Public #95: a model that did not see its message go sends it again."""
+    brain, _, asked, _ = _brain(
+        ['type "hi"\npress return\n', 'type "hi"\npress return\n', 'done "ok"\n'], answers=(True,) * 5
+    )
+    brain.gate.code_send = True
+    brain.frontmost_app = lambda: "Claude"
+    asyncio.run(brain.run(TELL))
+    assert asked and all("sends again" in why for _, why in asked)
+
+
+@pytest.mark.parametrize("names, sends", [(("Send",), True), (("Allow once",), False), (("Send and run",), False), ((), False)])
+def test_only_the_button_named_send_is_a_send(names, sends):
+    brain, *_ = _brain([""])
+    brain.gate.code_send, brain._code_draft, brain.task = True, "link", TELL
+    brain.frontmost_app = lambda: "Claude"
+    el = {"role": "AXButton", **({"title": names[0]} if names else {})}
+    cmd = Command("el_press", {"element_id": 39, "element": el}, "press #39")
+    assert brain._code_step(cmd) == ("send" if sends else None)
+
+
+KEEPS = ["ax.elements", "confirm.remember"]  # what the Mac app says
+
+
+def test_the_session_keeps_the_yes_and_tells_the_app(monkeypatch):
+    asks, lines = session_run(monkeypatch, approved=True, capabilities=KEEPS)
+    assert asks[-1] == SEND_CODE_ONCE and remembered[-1] == "code_send" and "press return" in lines
+    assert sessions[-1].code_send is True
+
+
+def test_a_no_is_not_remembered(monkeypatch):
+    asks, lines = session_run(monkeypatch, approved=False, capabilities=KEEPS)
+    assert asks[-1] == SEND_CODE_ONCE and "press return" not in lines and sessions[-1].code_send is False
+
+
+def test_a_yes_from_before_sends_without_a_question(monkeypatch):
+    asks, lines = session_run(monkeypatch, approved=False, capabilities=KEEPS, code_send_allowed=True)
+    assert asks == [] and "press return" in lines
+
+
+def test_only_the_app_that_started_the_brain_can_say_so():
+    async def kept(**create):
+        async with client(capabilities=KEEPS, code_send_allowed=True, **create) as (_, s):
+            return s.code_send
+
+    assert asyncio.run(kept()) is True
+    assert asyncio.run(kept(owner_token=None)) is None

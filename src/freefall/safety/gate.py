@@ -3211,6 +3211,11 @@ def risk_answer(answers, name: str) -> Answer | None:
 
 
 class SafetyGate:
+    # May a message the user asked for go to Claude Code without a question?
+    # None: it asks every time. False: it asks, and the yes is remembered.
+    # True: it was (Brain._code_step). Only the Mac app's session sets it.
+    code_send: bool | None = None
+
     def __init__(
         self,
         decider: Decider | None = None,

@@ -510,6 +510,8 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        # SafetyGate.code_send, set from session.create.
+        self.code_send: bool | None = None
         # True when this session presented the owner token of the app that
         # started the brain (Hub.is_owner, public #958). Only the owner may
         # loosen the brain's own settings; others can only tighten them.
@@ -704,6 +706,10 @@ class Session:
             self.confirmations = True  # anyone may ask for confirmations
         elif asked is False and self.owner:
             self.confirmations = False  # only the app that started the brain turns them off
+        # The app that started the brain can keep a yes; any other client is asked every time.
+        self.code_send = None
+        if self.owner and "confirm.remember" in self.capabilities:
+            self.code_send = data.get("code_send_allowed") is True
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
