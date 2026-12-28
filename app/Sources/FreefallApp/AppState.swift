@@ -235,6 +235,9 @@ final class AppState: ObservableObject {
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
+    /// People the user shares the screen with, and screenshots, see the overlay
+    /// (on by default). The model does not: that is `letModelSeeFreefall`.
+    @Published var showInShares: Bool { didSet { defaults.set(showInShares, forKey: "showInShares"); overlay.setVisibleInShares(showInShares) } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
     /// Settings > Privacy: black out password manager windows in every frame (on by default).
     @Published var hidePasswordManagers: Bool {
@@ -643,6 +646,7 @@ final class AppState: ObservableObject {
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? false  // the star bar shows instead (StarBar.swift)
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
+        showInShares = d.object(forKey: "showInShares") as? Bool ?? true
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
         hidePasswordManagers = d.object(forKey: "hidePasswordManagers") as? Bool ?? true
         drawingOn = d.object(forKey: "drawingOn") as? Bool ?? true

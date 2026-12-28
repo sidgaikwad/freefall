@@ -92,6 +92,13 @@ struct SettingsView: View {
                     }
                 }
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor).disabled(!state.showBuddy)
+                Toggle(isOn: $state.showInShares) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Show Freefall when I share my screen")
+                        Text("People on the call, recordings and screenshots see its star, questions and answers. The model does not.")
+                            .font(T.callout).foregroundStyle(P.ink2)
+                    }
+                }
             }
             Section(header: FormHeader("Drawing on screen")) {
                 Toggle(isOn: $state.drawingOn) {
@@ -290,7 +297,7 @@ struct SettingsView: View {
             }
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
-                Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Text("Off: the buddy, pills and popover are left out of the pictures the model gets.").font(T.callout).foregroundStyle(P.ink2)
                 Toggle("Hide password managers", isOn: $state.hidePasswordManagers)
                 Text("On: the visible part of 1Password, Bitwarden, KeePassXC, Dashlane, LastPass, Proton Pass, Keychain Access, Passwords and password prompt windows is black in every frame. Browser extension popups are not covered.")
                     .font(T.callout).foregroundStyle(P.ink2)

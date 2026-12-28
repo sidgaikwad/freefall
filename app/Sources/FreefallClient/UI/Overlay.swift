@@ -5,8 +5,8 @@ import SwiftUI
 /// Transparent panel covering one screen at screen-saver level. Click-through
 /// everywhere except over a pill (stop, cancel, now): `OverlayController`
 /// turns mouse events on only while the pointer is over one. Never activates
-/// Freefall. `sharingType = .none` keeps it out of ScreenCaptureKit unless the
-/// user lets the model see Freefall.
+/// Freefall. `sharingType = .none` keeps it out of every screen capture unless
+/// the user shares it (`setVisibleInShares`) or lets the model see Freefall.
 final class OverlayPanel: NSPanel {
     let displayID: CGDirectDisplayID
 
@@ -381,8 +381,22 @@ public final class OverlayController {
     /// Let the model see Freefall: include the overlay in screen capture.
     public func setVisibleToCapture(_ on: Bool) {
         visibleToCapture = on
-        panels.forEach { $0.sharingType = on ? .readOnly : .none }
+        applySharing()
     }
+
+    /// Screen shares, recordings and screenshots of other apps show the
+    /// overlay. The model's frames still leave it out: their filter excludes
+    /// Freefall's whole app (OwnWindowFilter), whatever its windows allow.
+    public func setVisibleInShares(_ on: Bool) {
+        visibleInShares = on
+        applySharing()
+    }
+
+    public private(set) var visibleInShares = false
+
+    var sharingType: NSWindow.SharingType { visibleToCapture || visibleInShares ? .readOnly : .none }
+
+    private func applySharing() { panels.forEach { $0.sharingType = sharingType } }
 
     /// True when the user lets the model see Freefall: then anything on the
     /// pill can reach the model through a frame.
@@ -407,6 +421,7 @@ public final class OverlayController {
         panels = zip(all, ids).enumerated().map { i, pair in
             let (screen, id) = pair
             let p = OverlayPanel(screen: screen, displayID: id)
+            p.sharingType = sharingType  // also after a display was plugged in
             let b = CGDisplayBounds(id)
             let host = NSHostingView(rootView: OverlayRootView(model: model, origin: b.origin, size: b.size, screens: screens, index: i))
             p.contentView = host
