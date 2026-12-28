@@ -199,18 +199,22 @@ public struct LabelPill: View {
 /// Stop, on the label pill and the star bar. Reports its frame, the part that
 /// takes clicks.
 struct StopButton: View {
+    let scale: CGFloat
     let action: () -> Void
 
-    init(action: @escaping () -> Void) { self.action = action }
+    init(scale: CGFloat = 1, action: @escaping () -> Void) {
+        self.scale = scale
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 1.5).fill(Theme.Palette.ink).frame(width: 7, height: 7)
-                Text("Stop").font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+            HStack(spacing: 4 * scale) {
+                RoundedRectangle(cornerRadius: 1.5 * scale).fill(Theme.Palette.ink).frame(width: 7 * scale, height: 7 * scale)
+                Text("Stop").font(Theme.Typography.label(scale)).foregroundStyle(Theme.Palette.ink)
             }
-            .padding(.horizontal, 8)
-            .frame(minWidth: LabelPill.stopHit, minHeight: LabelPill.stopHit)
+            .padding(.horizontal, 8 * scale)
+            .frame(minWidth: LabelPill.stopHit * scale, minHeight: LabelPill.stopHit * scale)
             .background(Capsule().fill(Theme.Palette.ink.opacity(0.10)))
             .contentShape(Capsule())
         }
@@ -252,33 +256,33 @@ public struct ConfirmPill: View {
     }
 
     public var body: some View {
-        let secs = Int(remaining.rounded(.up))
-        HStack(spacing: 8) {
+        let secs = Int(remaining.rounded(.up)), k = onBar ? StarBar.scale : 1
+        HStack(spacing: 8 * k) {
             ZStack {
-                Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
+                Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2 * k)
                 Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
-                    .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.2 * k, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
+                Text("\(secs)").font(.system(size: 11 * k, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.Palette.ink)
             }
-            .frame(width: 22, height: 22)
-            Text(onBar ? "\(summary)?" : summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            .frame(width: 22 * k, height: 22 * k)
+            Text(onBar ? "\(summary)?" : summary).font(Theme.Typography.label(k)).foregroundStyle(Theme.Palette.ink).lineLimit(1)
             if !onBar {
                 Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             }
-            Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
+            Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18 * k)
             Button("Cancel", action: onCancel)
-                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: !onBar))
+                .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: !onBar, scale: k))
                 .keyboardShortcut(.cancelAction)
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
             Button(onBar ? "Allow" : "Now") { onApprove(Self.buttonSource()) }
-                .buttonStyle(PillTextButton(color: onBar ? .white : Theme.Palette.canopy, filled: onBar, strong: onBar))
+                .buttonStyle(PillTextButton(color: onBar ? .white : Theme.Palette.canopy, filled: onBar, strong: onBar, scale: k))
                 .opacity(armed ? 1 : onBar ? 0.6 : 0.4)
         }
-        .padding(.leading, 6)
-        .padding(.trailing, 6)
-        .frame(height: 34)
+        .padding(.leading, 6 * k)
+        .padding(.trailing, 6 * k)
+        .frame(height: 34 * k)
         .modifier(PillSurface(onBar: onBar))
         .fixedSize()
         .accessibilityElement(children: .contain)
@@ -310,12 +314,13 @@ struct PillTextButton: ButtonStyle {
     let filled: Bool
     /// The main button on the star bar's dark glass.
     var strong = false
+    var scale: CGFloat = 1
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Theme.Typography.label)
+            .font(Theme.Typography.label(scale))
             .foregroundStyle(color)
-            .padding(.horizontal, 9)
-            .frame(height: 22)
+            .padding(.horizontal, 9 * scale)
+            .frame(height: 22 * scale)
             .background(Capsule().fill(filled ? Theme.Palette.ink.opacity((configuration.isPressed ? 0.14 : 0.07) * (strong ? 3 : 1)) : .clear))
             .contentShape(Capsule())
     }

@@ -8,7 +8,7 @@ import SwiftUI
 /// something to read, and nothing at all at rest.
 public enum StarFace: Equatable, Sendable {
     case hidden
-    /// The star alone, 56 x 16 points.
+    /// The star alone, 70 x 20 points.
     case star
     /// The star, a few words, and Stop while a task can be stopped.
     case words
@@ -80,7 +80,7 @@ struct StarView: View, Animatable {
     }
 
     /// Points drawn around the centre, more than the bar itself.
-    static let canvas = CGSize(width: 112, height: 64)
+    static let canvas = CGSize(width: 112 * StarBar.scale, height: 64 * StarBar.scale)
 
     struct Ray { var angle, phase, size: Double }
     struct Spark { var angle, offset, speed: Double }
@@ -112,7 +112,9 @@ struct StarView: View, Animatable {
         let e = Self.energy(state: state, level: level, time: t, age: age, still: still)
         Canvas { ctx, size in
             ctx.blendMode = .plusLighter
-            ctx.translateBy(x: size.width / 2 + (state == .thinking && !still ? sin(t * 3.2) * 13 : 0), y: size.height / 2)
+            ctx.translateBy(x: size.width / 2, y: size.height / 2)
+            ctx.scaleBy(x: StarBar.scale, y: StarBar.scale)
+            if state == .thinking && !still { ctx.translateBy(x: sin(t * 3.2) * 13, y: 0) }
             var halo = ctx
             halo.scaleBy(x: 1.7, y: 1)
             let r = 9 + 10 * e
@@ -200,8 +202,11 @@ struct StarBar: View {
     @ObservedObject var model: BuddyModel
     let time: Double
 
-    static let starSize = CGSize(width: 56, height: 16)
-    static let wordsHeight: CGFloat = 28
+    /// The whole bar, its words and its buttons are this much larger than
+    /// the companion's pill.
+    static let scale: CGFloat = 1.25
+    static let starSize = CGSize(width: 56 * scale, height: 16 * scale)
+    static let wordsHeight: CGFloat = 28 * scale
 
     var star: some View {
         StarView(state: model.state, level: model.micLevel, time: time, spark: model.pose.spark, age: model.stateAge(at: time))
@@ -209,7 +214,7 @@ struct StarBar: View {
     }
 
     var body: some View {
-        let face = model.starFace(at: time)
+        let face = model.starFace(at: time), k = Self.scale
         Group {
             switch face {
             case .hidden, .star:
@@ -219,17 +224,17 @@ struct StarBar: View {
                     .accessibilityElement()
                     .accessibilityLabel("Freefall, \(model.labelText)")
             case .words:
-                HStack(spacing: 6) {
-                    Color.clear.frame(width: 24, height: 16).overlay(star.scaleEffect(0.8))
-                    Text(model.labelText).font(Theme.Typography.label).foregroundStyle(.white).lineLimit(1)
+                HStack(spacing: 6 * k) {
+                    Color.clear.frame(width: 24 * k, height: 16 * k).overlay(star.scaleEffect(0.8))
+                    Text(model.labelText).font(Theme.Typography.label(k)).foregroundStyle(.white).lineLimit(1)
                         .accessibilityLabel("Freefall, \(model.labelText)")
                     if BuddyModel.acts(model.state) || model.state == .listening || model.state == .paused, model.state != .error, model.state != .done {
-                        StopButton { model.onStop?() }
+                        StopButton(scale: k) { model.onStop?() }
                     }
                 }
                 .fixedSize()
-                .padding(.leading, 6)
-                .padding(.trailing, model.state == .error || model.state == .done ? 12 : 2)
+                .padding(.leading, 6 * k)
+                .padding(.trailing, (model.state == .error || model.state == .done ? 12 : 2) * k)
                 // A pause keeps the width it had, so Stop stays under the pointer.
                 .frame(minWidth: model.holdWidth, alignment: .trailing)
                 .frame(height: Self.wordsHeight)

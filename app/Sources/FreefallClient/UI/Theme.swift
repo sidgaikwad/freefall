@@ -56,7 +56,9 @@ public enum Theme {
         public static let headline = Font.system(size: 13, weight: .semibold)
         public static let body = Font.system(size: 13)
         public static let bubble = Font.system(size: 13.5, weight: .medium)
-        public static let label = Font.system(size: 12, weight: .semibold)
+        public static let label = label(1)
+        /// The label on a pill `scale` times the usual size.
+        static func label(_ scale: CGFloat) -> Font { Font.system(size: 12 * scale, weight: .semibold) }
         public static let callout = Font.system(size: 12)
         public static let caption = Font.system(size: 11, weight: .medium)
         public static let mono = Font.system(size: 11, design: .monospaced)
