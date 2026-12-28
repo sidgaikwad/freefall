@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /></head>
+  <body>
+    <template id="titles-template">
+      <div id="root" data-composition-id="titles" data-start="0" data-duration="154.54" data-width="1920" data-height="1080">
+        <style>@font-face{font-family:'Inter Film';src:url('assets/fonts/inter-latin.woff2') format('woff2');font-weight:100 900}
+#root{position:absolute;inset:0;width:1920px;height:1080px;overflow:hidden;font-family:'Inter Film',Inter,sans-serif;color:#fff}
+.t{position:absolute;left:0;right:0;text-align:center;letter-spacing:-.045em;font-weight:620;font-size:124px;line-height:1.04}
+.t b{display:inline-block;font-weight:inherit;opacity:0} #t1,#t2{top:690px} #t3{top:762px;font-size:84px} #t4{opacity:0;top:884px;font-size:36px;font-weight:480;letter-spacing:-.016em;color:rgba(224,240,252,.82)}</style>
+        <div class="t" id="t1"><b>This</b> <b>is</b> <b>Friday.</b></div>
+        <div class="t" id="t2"><b>You</b> <b>talk.</b> <b>She</b> <b>works</b> <b>your</b> <b>Mac.</b></div>
+        <div class="t" id="t3"><b>Just</b> <b>say</b> <b>the</b> <b>name.</b></div>
+        <div class="t" id="t4">2 flights, 1 hotel, 3 calendar events and a plan for every day, from 10 sentences.</div>
+        <script>(()=>{const tl=gsap.timeline({paused:true});const inn=(s,t,g=.07)=>tl.fromTo(s,{opacity:0,y:64,filter:'blur(12px)'},{opacity:1,y:0,filter:'blur(0px)',duration:.8,ease:'power4.out',stagger:g},t),out=(s,t)=>tl.to(s,{opacity:0,y:-54,filter:'blur(10px)',duration:.36,ease:'power3.in',stagger:.03},t);
+tl.set('.t b,#t4',{opacity:0},0);inn('#t1 b',.6);out('#t1 b',1.95);inn('#t2 b',2.15,.055);out('#t2 b',4.0);inn('#t3 b',149.236);inn('#t4',149.986);tl.to('#t3 b,#t4',{opacity:0,duration:.6,ease:'none'},153.86);window.__timelines=window.__timelines||{};window.__timelines['titles']=tl})()</script>
+      </div>
+    </template>
+  </body>
+</html>
