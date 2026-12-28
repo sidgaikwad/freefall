@@ -279,6 +279,10 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+### Hands-free: "Friday, ..."
+
+Turn on Hands-free in the menu bar window and say "Friday, open GitHub in Chrome" instead of holding the talk keys. The microphone then stays open (macOS shows its orange dot), and the speech model on this Mac writes down each sentence. Only one that starts with "Friday" becomes a request; everything else is dropped at once, never stored and never sent. A sentence about the day ("Friday is fine") is not a request. You can also say only "Friday", wait for the star, and then speak. It needs a speech model on this Mac (Settings > Voice), pauses while the Mac is locked, and is off until you turn it on. Esc twice turns it off.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
@@ -564,7 +568,7 @@ The Windows and Linux previews do the same in the terminal. A run with `--text` 
 | What | Whole screen (default) | Private mode (one app) |
 |---|---|---|
 | Screen frames | Every window on the display you use | That app's windows only, the rest black |
-| Voice | While you hold the talk shortcut (⌃Space by default), or always while Live is on | Same |
+| Voice | While you hold the talk shortcut (⌃Space by default), or always while Live is on. Hands-free listens on this Mac only | Same |
 | Accessibility text | The app being acted on; never password fields | That app only; never password fields |
 
 | Who gets it | What | How often |
