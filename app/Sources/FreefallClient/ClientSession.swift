@@ -111,6 +111,10 @@ public struct SessionEvents {
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
+    /// Hands-free heard its name, a request, or nothing more.
+    public var wakeHeard: (WakeHeard) -> Void = { _ in }
+    /// The user pressed Esc twice (not the pill's Stop).
+    public var escapedTwice: () -> Void = {}
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
@@ -208,6 +212,11 @@ public final class ClientSession {
     /// all, never the first one with the target's name (public #3209).
     var privateUnbound: Bool { config.isPrivate && capturer?.bound == nil }
     public private(set) var live: LiveState?
+    /// The brain takes the open microphone (hands-free): its speech-to-text
+    /// runs on this Mac.
+    public private(set) var takesWake = false
+    /// Hands-free is on in this session.
+    public private(set) var wakeOn = false
     /// Whether the app's microphone is capturing right now (push to talk
     /// held, or Live on). The app owns the microphone, so it answers; nil
     /// counts Live alone. Read on the main thread, where brain events land.
@@ -492,6 +501,7 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        takesWake = c.wake == true
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -678,8 +688,8 @@ public final class ClientSession {
         ]
     }
 
-    static let screenLocked = Notification.Name("com.apple.screenIsLocked")
-    static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
+    public static let screenLocked = Notification.Name("com.apple.screenIsLocked")
+    public static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
 
     /// The displays woke: a capture the system stopped, waiting or failed,
     /// starts again after a second, not after its next wait.
@@ -782,6 +792,40 @@ public final class ClientSession {
         guard mayTalk else { return }
         talk.keep(chunk)
         connection.send(media: MediaFrame(kind: .pcm16, ts: clock.now(), seq: seq, payload: chunk))
+    }
+
+    /// Hands-free on or off. Off drops what the brain heard but had not started.
+    public func setWake(_ on: Bool) {
+        guard on != wakeOn, takesWake else { return }
+        wakeOn = on
+        send(EventType.inputAudioWake, ["on": on])
+        if !on, overlay?.model.state == .listening, !microphoneCapturing { overlay?.model.set(state: .idle) }
+    }
+
+    /// The open microphone. Never kept, and never mixed with a push to talk.
+    public func sendWakeAudio(_ chunk: Data, seq: UInt32) {
+        guard mayTalk, wakeOn else { return }
+        connection.send(media: MediaFrame(kind: .wake, ts: clock.now(), seq: seq, payload: chunk))
+    }
+
+    /// The overlay lights up at the name, as at the talk keys. A question on
+    /// screen stays: leaving Waiting would answer it no.
+    func wakeHeard(_ w: WakeHeard) {
+        guard wakeOn else { return }  // switched off meanwhile
+        events.wakeHeard(w)  // first: it says whether the microphone is still wanted
+        let model = overlay?.model
+        let free = model.map { $0.state != .waiting && $0.state != .thinking && $0.state != .working } ?? false
+        switch w.state {
+        case WakeHeard.listening:
+            stopSpeaking()
+            wakeScreen()  // the picture is there before the request is
+            if free { model?.set(state: .listening) }
+        case WakeHeard.request:
+            resumeInput()
+            if free { model?.set(state: .thinking) }
+        default:
+            if model?.state == .listening, !microphoneCapturing { model?.set(state: .idle) }
+        }
     }
 
     /// This push to talk's audio, kept on this Mac only for the on-device
@@ -1499,6 +1543,8 @@ public final class ClientSession {
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
+        case EventType.wakeHeard:
+            if let w = try? env.payload(WakeHeard.self) { wakeHeard(w) }
         case EventType.clockReport:
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:
@@ -2094,7 +2140,9 @@ public final class ClientSession {
         switch d {
         case .ignore: return
         case .interrupt: halt(nack: .userInput)
-        case .killAll: userStop()
+        case .killAll:
+            userStop()
+            events.escapedTwice()
         }
     }
 

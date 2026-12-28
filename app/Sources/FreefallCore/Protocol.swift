@@ -563,6 +563,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
 /// Hands-free, for the overlay: "listening" (its name was said, more is
 /// expected), "request" (`text` starts as a task) or "idle" (nothing came).
 public struct WakeHeard: Codable, Equatable, Sendable {
+    public static let listening = "listening"
+    public static let request = "request"
+
     public var state: String
     public var text: String?
 }
