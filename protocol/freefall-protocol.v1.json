@@ -17,13 +17,14 @@
     "kinds": {
       "1": {"name": "screen_frame", "direction": "client-to-brain", "payload": "JPEG"},
       "2": {"name": "audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono"},
-      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"}
+      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"},
+      "4": {"name": "wake_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono, the open microphone while input.audio.wake is on"}
     },
     "frame_meta_event": "media.frame.meta"
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream", "drive.ask", "target.switch", "activity.log"],
+  "x-capabilities": ["audio.wake", "ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream", "drive.ask", "target.switch", "activity.log"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "file_window_unreachable", "covered_by_window", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -71,12 +72,12 @@
       "additionalProperties": false,
       "properties": {
         "type": {"enum": [
-          "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
+          "session.create", "input.text.append", "input.audio.end", "input.audio.wake", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "drive.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "drive.request", "drive.answered", "drive.task", "ink.draw", "say", "say.partial", "task.updated", "clock.report", "model.call", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query"
+          "live.state", "live.transcript", "live.activity", "ax.query", "wake.heard"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -87,6 +88,8 @@
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.wake"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AudioWake"}}}},
+        {"if": {"properties": {"type": {"const": "wake.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeHeard"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
         {"if": {"properties": {"type": {"enum": ["task.activate", "task.dismiss", "task.finish"]}}}, "then": {"properties": {"data": {"$ref": "#/$defs/TaskAction"}}}},
@@ -390,6 +393,19 @@
                    {"table": "t2", "frame_seq": 18, "frame": [1280, 800], "elements": [{"n": 1, "role": "field", "title": "Expiry date", "x": 20, "y": 300, "w": 200, "h": 24}], "offscreen": [{"role": "field", "title": "Card number", "x": 20, "y": 200, "w": 200, "h": 24}]}]
     },
 
+    "AudioWake": {
+      "x-events": ["input.audio.wake"], "x-direction": "client-to-brain",
+      "description": "Hands-free on or off, only when session.created.wake is true. While on, the client streams the open microphone as media kind 4 and a sentence that starts with \"Friday\" is a request; anything else is dropped. Off drops what was not a request yet.",
+      "type": "object", "additionalProperties": false, "required": ["on"],
+      "properties": {"on": {"type": "boolean"}}, "examples": [{"on": true}, {"on": false}]
+    },
+    "WakeHeard": {
+      "x-events": ["wake.heard"], "x-direction": "brain-to-client", "x-swift": "WakeHeard",
+      "description": "Hands-free, for the overlay. listening: the name was said and more is expected. request: text starts as a task. idle: nothing came after the name.",
+      "type": "object", "additionalProperties": false, "required": ["state"],
+      "properties": {"state": {"enum": ["listening", "request", "idle"]}, "text": {"type": "string"}},
+      "examples": [{"state": "listening"}, {"state": "request", "text": "open GitHub in Chrome"}, {"state": "idle"}]
+    },
     "SessionCreated": {
       "x-events": ["session.created"], "x-direction": "brain-to-client", "x-swift": "SessionCreated",
       "type": "object", "required": ["session", "brain"], "additionalProperties": false,
@@ -400,6 +416,7 @@
         "decider": {"type": ["string", "null"]},
         "missing_key_env": {"type": "string", "description": "Windows and Linux clients: the planner lacks a key (shown before consent and the first frame). Environment variable name only."},
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
+        "wake": {"type": "boolean", "description": "Only to a client whose capabilities include audio.wake, and only when speech-to-text runs on this computer: the brain accepts input.audio.wake. Absent otherwise."},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "drive_ask": {"type": "boolean", "description": "Only to a client whose capabilities include drive.ask: in Background the brain may send drive.request when a step needs Drive. Absent from older brains."},
         "target_switch": {"type": "boolean", "description": "Only to a client whose capabilities include target.switch: in Background with a target app on screen capture, an open of another app may move the target (observed.retargeted). Absent from older brains."},

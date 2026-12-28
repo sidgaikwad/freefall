@@ -6,6 +6,8 @@ public enum EventType {
     public static let sessionCreate = "session.create"
     public static let inputTextAppend = "input.text.append"
     public static let inputAudioEnd = "input.audio.end"
+    /// Hands-free on or off (only when session.created.wake is true).
+    public static let inputAudioWake = "input.audio.wake"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
     public static let taskActivate = "task.activate"
@@ -32,6 +34,8 @@ public enum EventType {
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
     public static let axQuery = "ax.query"
+    /// Hands-free heard its name, a request, or nothing more (`WakeHeard`).
+    public static let wakeHeard = "wake.heard"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
@@ -547,10 +551,20 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil
+    /// The brain takes the open microphone (capability audio.wake). Absent
+    /// unless speech-to-text runs on this Mac.
+    public var wake: Bool? = nil
     /// The brain may send drive.request (the client sent capability drive.ask).
     public var drive_ask: Bool? = nil
     /// The brain follows observed.retargeted (capability target.switch).
     public var target_switch: Bool? = nil
+}
+
+/// Hands-free, for the overlay: "listening" (its name was said, more is
+/// expected), "request" (`text` starts as a task) or "idle" (nothing came).
+public struct WakeHeard: Codable, Equatable, Sendable {
+    public var state: String
+    public var text: String?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
@@ -854,7 +868,8 @@ public enum Freefall {
     /// `focus.settled`: focus is read and reported once more, changed or not,
     /// 1.5 s after a line that may move it ends. The brain waits for that
     /// report before it decides whether a Return needs a question.
-    public static let capabilities = ["ax.query", "ax.elements", "live", "focus.bundle", "focus.settled"] + (voiceOutput ? ["voice.out"] : [])
+    /// `audio.wake`: hands-free, the open microphone (`inputAudioWake`).
+    public static let capabilities = ["audio.wake", "ax.query", "ax.elements", "live", "focus.bundle", "focus.settled"] + (voiceOutput ? ["voice.out"] : [])
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

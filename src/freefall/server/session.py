@@ -19,6 +19,7 @@ from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
+from ..audio.wake import WakeListener
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -426,6 +427,7 @@ class Session:
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
         self.audio = bytearray()
+        self.wake = None  # hands-free: the open microphone (set_wake)
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -723,6 +725,9 @@ class Session:
             # The app says that only the voice goes to a company when its
             # brain reports this (public #2045).
             screen_local=egress.screen_stays_local(self.cfg),
+            # Hands-free needs speech-to-text on this computer: an open
+            # microphone never streams to a company.
+            **({"wake": True} if "audio.wake" in self.capabilities and voice_stays_local(self.cfg) else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"drive_ask": True} if "drive.ask" in self.capabilities else {}),
             **({"target_switch": True} if "target.switch" in self.capabilities else {}),
@@ -805,6 +810,12 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
+        if kind == 4:  # hands-free: dropped while it is off or Live listens
+            if len(payload) % 2:
+                raise ValueError("invalid PCM16")
+            if self.wake is not None and self.live is None:
+                self.wake.feed(payload)
+            return
         if kind == 2 and self.live is not None:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
@@ -893,6 +904,40 @@ class Session:
 
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
+
+    async def set_wake(self, on: bool) -> None:
+        """Hands-free on or off. While on, the client streams the open
+        microphone (media kind 4); only sentences said to Freefall become
+        requests (audio/wake.py), as if said with the talk keys held."""
+        if self.wake is not None:
+            self.wake.close()
+            self.wake = None
+        if not on:
+            return
+        if not voice_stays_local(self.cfg):
+            await self.emit("error", code="wake", message="Hands-free needs a speech model on this Mac.")
+            return
+
+        async def transcribe(pcm: bytes) -> str:
+            return await self.speech().transcribe(pcm, 24000)
+
+        async def say(state: str, text: str) -> None:
+            if state == "listening":
+                self.start_warming()  # a request is coming, as with the talk keys
+            await self.emit("wake.heard", state=state, **({"text": text} if text else {}))
+
+        async def request(text: str) -> None:
+            self.request_pointer = _point(self.state.get("pointer"))
+            self.transcription = asyncio.create_task(self.heard(text))
+            await asyncio.wait({self.transcription})
+
+        async def failed(exc: Exception) -> None:
+            self.wake = None
+            self.last_error = describe_error(exc)
+            log(f"hands-free stopped: {self.last_error}")
+            await self.emit("error", code="wake", message="Hands-free stopped: speech model not ready.")
+
+        self.wake = WakeListener(transcribe, say, request, failed)
 
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
@@ -1099,6 +1144,11 @@ class Session:
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
+            case "input.audio.wake":
+                on = d.get("on")
+                if not isinstance(on, bool) or "audio.wake" not in self.capabilities:
+                    raise ValueError("invalid hands-free request")
+                await self.set_wake(on)
             case "input.audio.end":
                 if self.audio_overflow:
                     self.audio_overflow = False
@@ -2858,6 +2908,9 @@ class Session:
         # A task list must not start its next task while the session closes
         # (the provider warm-up below can take a moment): it reads this.
         self.closing = True
+        if self.wake is not None:
+            self.wake.close()
+            self.wake = None
         for future in list(self.pending.values()):
             if not future.done():
                 future.set_result(None)

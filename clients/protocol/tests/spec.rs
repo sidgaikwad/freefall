@@ -181,6 +181,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<RoutinesSet>(&s, "RoutinesSet");
     check::<RoutinePlan>(&s, "RoutinePlan");
     check::<RoutineStep>(&s, "RoutineStep");
+    check::<AudioWake>(&s, "AudioWake");
     check::<AnswerInsert>(&s, "AnswerInsert");
     check::<DrawEvent>(&s, "DrawEvent");
 }

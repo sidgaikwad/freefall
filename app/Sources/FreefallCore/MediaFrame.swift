@@ -9,6 +9,9 @@ public struct MediaFrame: Equatable, Sendable {
         case pcm16 = 0x02
         /// Brain -> client: the live agent's voice, PCM16 24 kHz mono.
         case voice = 0x03
+        /// Hands-free: the open microphone, PCM16 24 kHz mono. The brain
+        /// drops it unless `input.audio.wake` is on.
+        case wake = 0x04
     }
 
     public static let headerSize = 13
