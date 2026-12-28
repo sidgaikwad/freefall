@@ -436,6 +436,9 @@ class Model:
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = min(THREADS, os.cpu_count() or 1)
         opts.log_severity_level = 3
+        # Threads sleep between steps instead of spinning: a third less CPU for
+        # Parakeet, 17 ms more per sentence (M5). It counts with hands-free on.
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.np, self.spec = np, spec
         self.options = {"language": language(m.languages)} if m.languages else {}
         # The codes a per-utterance language hint may name. Whisper exports
