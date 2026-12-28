@@ -125,6 +125,12 @@ GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # app-server). HTTP providers already reuse one pooled connection.
 WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
+CUT_IN_S = 8.0  # after a task ended or was stopped, "now open the first one" still needs no name
+CUT_IN_HINT = (
+    "The user cut in on an earlier request of theirs (in brackets in the Task line, oldest first). What was done for "
+    "it is on the screen now. Do what the user says now and go on from there; the rest of the earlier request still "
+    "holds unless they said otherwise."
+)
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
 
@@ -428,6 +434,12 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.wake = None  # hands-free: the open microphone (set_wake)
+        # What a sentence without the name may be about: how the last task
+        # ended ("stopped" by the user's words, or "done"), the user's words
+        # for it so far, and when (cut, plan).
+        self.cut_about: tuple[str, list[str], float] | None = None
+        self.cut_rest = []  # requests that waited behind the task the user cut in on
+        self.said_for: dict[int, list[str]] = {}  # task id -> the request and its corrections, in order
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
         self.job = None
@@ -926,9 +938,9 @@ class Session:
                 self.start_warming()  # a request is coming, as with the talk keys
             await self.emit("wake.heard", state=state, **({"text": text} if text else {}))
 
-        async def request(text: str) -> None:
+        async def request(text: str, cuts: bool) -> None:
             self.request_pointer = _point(self.state.get("pointer"))
-            self.transcription = asyncio.create_task(self.heard(text))
+            self.transcription = asyncio.create_task(self.heard(text, cuts))
             await asyncio.wait({self.transcription})
 
         async def failed(exc: Exception) -> None:
@@ -937,7 +949,60 @@ class Session:
             log(f"hands-free stopped: {self.last_error}")
             await self.emit("error", code="wake", message="Hands-free stopped: speech model not ready.")
 
-        self.wake = WakeListener(transcribe, say, request, failed)
+        self.wake = WakeListener(transcribe, say, request, failed, turn=self.cut_turn, cut=self.cut)
+
+    def cut_turn(self) -> str:
+        """What the user's next sentence may be about without the name
+        (audio/wake.py, cut_in)."""
+        if self.planning_busy():
+            return "runs"
+        if self.cut_about is None or self.clock.now() - self.cut_about[2] > CUT_IN_S:
+            return ""
+        return self.cut_about[0]
+
+    async def cut(self) -> None:
+        """The user cut in on the task that runs: it stops now. What it was
+        for is kept for the correction that may follow (correct)."""
+        if self.planning_busy():
+            waiting = self.list[1] if self.list is not None else []
+            self.cut_rest = [
+                (t.title, *entry[1:])
+                for entry in waiting
+                if entry[0] != self.current and (t := self.tasks.get(entry[0])) is not None and t.status == "queued"
+            ]
+            self.note_said("stopped", self.tasks.get(self.current) if self.current else None)
+        await self.stop()
+
+    def note_said(self, how: str, t) -> None:
+        """Only the user's own requests can be corrected by voice, not those
+        of another program."""
+        mine = t is not None and t.id in self.user_tasks
+        self.cut_about = (how, self.said_for.get(t.id, [t.title]), self.clock.now()) if mine else None
+
+    async def correct(self, text: str) -> None:
+        """ "No, that's wrong, open the second one": the task that runs stops,
+        and one that knows what it was for starts on the user's new words.
+        Requests that waited behind it still follow. What the stopped task
+        sent counts as sent: sending again asks first."""
+        if self.planning_busy():
+            await self.cut()
+        before = self.cut_about[1] if self.cut_about else []
+        waiting, self.cut_rest = self.cut_rest, []
+        if not before:
+            await self.start(text, user=True)
+            return
+        carry = self.last_planned[1] if self.last_planned else None
+        t = self.tasks.add(f"{text} (about: {' / '.join(before[-3:])})")
+        self.said_for[t.id] = [*before, text]
+        try:
+            await self.start(t.title, key=t.id, user=True, carry=carry, hint=CUT_IN_HINT)
+        except Exception:
+            self.tasks.done(t.id)
+            self.stopped.add(t.id)
+            await self.publish_tasks()
+            raise
+        for title, *how_to_run in waiting:
+            await self.queue_next(title, *how_to_run)
 
     def drop_audio(self):
         """Discard the push to talk recording so far, and its early transcription."""
@@ -1002,13 +1067,14 @@ class Session:
             except Exception:
                 raise exc from None
 
-    async def heard(self, text: str) -> None:
+    async def heard(self, text: str, cuts: bool = False) -> None:
         """A transcript the app made on device after this brain could not
         transcribe the recording: the same path as this brain's own (noise
-        tags dropped, a stop word stops, anything else is the user's task)."""
-        await self.listen(b"", transcript=text)
+        tags dropped, a stop word stops, anything else is the user's task).
+        cuts: hands-free, words about the task that runs or just ended."""
+        await self.listen(b"", transcript=text, cuts=cuts)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    async def listen(self, pcm, early=None, transcript: str | None = None, cuts: bool = False):
         try:
             failure = None
             text = transcript
@@ -1037,12 +1103,13 @@ class Session:
                 # "stop", "arrête", "توقف" ...: stop like Esc twice, even while
                 # a task runs (a new task would only be refused as busy).
                 failure = "Heard stop. Could not stop the task."
-                await self.stop()
+                await self.cut()
+                self.cut_rest = []  # a stop ends what waited too
                 return
             if await self.answers_drive(text, "voice"):
                 return  # a yes or no to the open Drive ask, not a new task
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                await (self.correct(text) if cuts else self.start(text, user=True))  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1565,14 +1632,14 @@ class Session:
             raise DryRunOnly()
         return self.brain(provider, decider, planning=True, model=model)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, carry=None):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, carry=None, hint=""):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not.
 
         carry: the brain of an earlier task of the same task list; what it
         sent counts as sent, so the planner asks before sending again
-        (public #95), as within one task.
+        (public #95), as within one task. hint: said to the planner only.
 
         A request the user types or says while a planner task or a task list
         runs is queued after it (queue_next), not refused as busy. Live
@@ -1638,6 +1705,8 @@ class Session:
             raise
         if carry is not None:
             b.carry_sends(carry)
+        if hint:
+            b.hints.append(hint)
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if user:
             self.user_tasks.add(t.id)
@@ -2030,6 +2099,7 @@ class Session:
             await self.task_crashed(t, exc)
         self.tasks.done(t.id)
         self.current = None
+        self.note_said("done", t)
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
 
@@ -2572,6 +2642,7 @@ class Session:
             return
         self.tasks.done(t.id)
         self.current = None
+        self.note_said("done", t)
         await self.publish_tasks()
         await self.label("Listening")
 

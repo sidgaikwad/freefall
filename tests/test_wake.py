@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from freefall.audio.wake import WakeListener, goes_on, parse
+from freefall.audio.wake import Heard, WakeListener, cut_in, goes_on, parse
 
 RATE = 24000
 CHUNK = RATE // 25  # 40 ms
@@ -72,7 +72,10 @@ class Room:
         self.events, self.requests, self.failures = [], [], []
         self.read = 0
         self.broken = False
-        self.w = WakeListener(self.transcribe, self.say, self.request, self.failed, rate=RATE)
+        self.turn, self.cuts = "", []
+        self.w = WakeListener(
+            self.transcribe, self.say, self.request, self.failed, rate=RATE, turn=lambda: self.turn, cut=self.cut
+        )
 
     async def transcribe(self, pcm):
         self.read += 1
@@ -89,8 +92,15 @@ class Room:
     async def say(self, state, text):
         self.events.append((state, text) if text else state)
 
-    async def request(self, text):
+    async def request(self, text, cuts):
         self.requests.append(text)
+        self.cuts.append(cuts)
+        if cuts:
+            self.turn = "stopped" if text == "stop" else "runs"
+
+    async def cut(self):
+        self.events.append("cut")
+        self.turn = "stopped"
 
     async def failed(self, exc):
         self.failures.append(str(exc))
@@ -110,9 +120,10 @@ class Room:
         await self.sound(pause, 3)
 
 
-def room(*said):
+def room(*said, turn=""):
     async def run():
         r = Room()
+        r.turn = turn
         await r.sound(0.5, 3)
         for s in said:
             await (r.speak(*s) if isinstance(s, tuple) else r.speak(s) if isinstance(s, str) else r.sound(s, 3))
@@ -233,3 +244,94 @@ def test_a_broken_speech_model_ends_it_once():
 
     r = asyncio.run(run())
     assert r.failures == ["no model"] and r.w.closed and r.requests == []
+
+
+@pytest.mark.parametrize(
+    "text, request_",
+    [
+        ("No, that's wrong, open the second one.", "No, that's wrong, open the second one."),
+        ("Abort, this is wrong, do the right thing", "Abort, this is wrong, do the right thing"),
+        ("Not that one, the other one", "Not that one, the other one"),
+        ("No, the second one", "No, the second one"),
+        ("No, not Chrome, Safari", "No, not Chrome, Safari"),
+        ("I said open YouTube", "I said open YouTube"),
+        ("Open YouTube instead", "Open YouTube instead"),
+        ("No, that's wrong.", ""),
+        ("This is not what I asked for", ""),
+        ("Stop.", "stop"),
+        ("Wait", "stop"),
+        ("Hold on", "stop"),
+        ("No no no", "stop"),
+    ],
+)
+def test_cutting_in_on_a_task_needs_no_name(text, request_):
+    heard = cut_in(text, "runs")
+    assert heard is not None and heard.cuts and heard.request == request_
+    assert parse(text) is None, "with no task it is other talk"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No",
+        "No, I'm not coming tonight",
+        "No, there will be no meeting on Friday",
+        "I said one command and it did that thing",
+        "Wait, what did he say?",
+        "Wait, do you want coffee?",
+        "Stop talking about it",
+        "Not this week",
+        "Let's go to the beach instead",
+        "Open the window please",
+        "Now open the first one",  # only after a task
+        "So what did you do at the weekend",
+    ],
+)
+def test_other_talk_does_not_cut_in(text):
+    assert cut_in(text, "runs") is None
+
+
+def test_after_a_task_what_comes_next_needs_no_name():
+    assert cut_in("Now open the first one", "done") == Heard("Now open the first one", cuts=True)
+    assert cut_in("Open the first one", "stopped") == Heard("Open the first one", cuts=True)
+    assert cut_in("Open the first one", "done") is None
+    assert cut_in("Stop", "done") is None
+
+
+def test_the_wrong_thing_stops_before_the_sentence_is_over():
+    async def run():
+        r = Room()
+        r.turn = "runs"
+        await r.sound(0.5, 3)
+        await r.speak("no that's wrong open the second one from the top of the list", pause=0)
+        early = list(r.events)
+        await r.sound(1.4, 3)
+        return early, r
+
+    early, r = asyncio.run(run())
+    assert early == ["cut", "listening"]
+    assert r.requests == ["no that's wrong open the second one from the top of the list"] and r.cuts == [True]
+
+
+def test_what_to_do_instead_may_come_after_a_pause():
+    r = room(("no that's wrong", 2.0), "open the second one", turn="runs")
+    assert r.requests == ["open the second one"] and r.cuts == [True]
+    assert r.events[:2] == ["cut", "listening"]
+
+
+def test_a_no_and_then_the_right_thing():
+    r = room(("no", 0.8), "the second one", turn="runs")
+    assert r.requests == ["no the second one"] and r.cuts == [True]
+    assert room(("no", 0.8), "I am not hungry", turn="runs").events == []
+
+
+def test_the_name_and_a_correction():
+    r = room("Friday that's wrong open YouTube", turn="runs")
+    assert r.requests == ["that's wrong open YouTube"] and r.cuts == [True]
+    r = room("Friday open Mail", turn="runs")
+    assert r.requests == ["open Mail"] and r.cuts == [False], "a new request waits its turn"
+
+
+def test_a_stop_and_then_the_right_thing():
+    r = room("stop", "open the second one", turn="runs")
+    assert r.requests == ["stop", "open the second one"] and r.cuts == [True, True]
