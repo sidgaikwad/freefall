@@ -25,7 +25,7 @@ public enum StarFace: Equatable, Sendable {
         switch state {
         case .idle: return .hidden
         case .listening, .thinking, .working: return hovered && !text.isEmpty ? .words : .star
-        // Something to read, or a state only a click or the user ends.
+        // Something to read. Paused and an error go by themselves (BuddyModel.stateReset).
         case .waiting, .paused, .error: return .words
         case .done:
             if text != BuddyState.done.word && !text.isEmpty { return .words }

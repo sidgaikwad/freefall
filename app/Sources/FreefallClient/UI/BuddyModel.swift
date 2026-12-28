@@ -157,6 +157,11 @@ public final class BuddyModel: ObservableObject {
     /// waiting while the pointer is over its pill.
     static let pausedHold = 4.0
 
+    /// How long "Paused" or "Stopped" stays, seconds. The work is over by
+    /// then, so at rest nothing shows. With the companion on it lasts as long
+    /// as the buddy waits; the pointer on the pill or bar keeps it.
+    static let pausedFor = 2.5
+
     /// The pointer is over the paused pill (with a margin): hold the buddy still.
     func holdsOverPausedPill(pointer: CGPoint) -> Bool {
         guard state == .paused, visible, let r = pillRect else { return false }
@@ -242,7 +247,11 @@ public final class BuddyModel: ObservableObject {
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
-        stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
+        switch s {
+        case .error, .done: stateReset = Self.now + 4
+        case .paused: stateReset = Self.now + (visible ? Self.pausedHold : Self.pausedFor)
+        default: stateReset = nil
+        }
         if s != .waiting, let c = confirm {
             // Never drop a pending confirmation silently: the brain is blocked
             // on the reply. Leaving the waiting state answers no.
@@ -564,7 +573,14 @@ public final class BuddyModel: ObservableObject {
         } else {
             p.shake = 0
         }
-        if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
+        if let r = stateReset, t > r {
+            if state == .paused, barHovered || holdsOverPausedPill(pointer: pointer) {
+                stateReset = t + 1  // on its way to Stop
+            } else {
+                stateReset = nil
+                set(state: .idle, text: "")
+            }
+        }
         if let b = bubble, b.expired(at: t) { bubble = nil }
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }  // time-out means no
         if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }

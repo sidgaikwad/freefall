@@ -34,6 +34,43 @@ import Testing
         #expect(face(.done, age: StarFace.doneFor + 0.1) == .hidden)
     }
 
+    /// "Paused" stayed on screen until the next task, with nothing going on.
+    @Test func pausedAndStoppedGoAwayByThemselves() {
+        for text in ["Paused", "Stopped"] {
+            let m = BuddyModel()
+            m.visible = false
+            m.set(state: .working)
+            m.set(state: .paused, text: text)
+            let t = BuddyModel.now
+            m.advance(pointer: .zero, now: t + 1)
+            #expect(m.starFace(at: t + 1) == .words)
+            m.advance(pointer: .zero, now: t + BuddyModel.pausedFor + 0.5)
+            #expect(m.state == .idle && m.starFace(at: t + 4) == .hidden)
+        }
+    }
+
+    @Test func pausedStaysWhileThePointerIsOnIt() {
+        let m = BuddyModel()
+        m.visible = false
+        m.set(state: .paused, text: "Paused")
+        let t = BuddyModel.now
+        m.barPolled(over: true, byUser: true)
+        m.advance(pointer: .zero, now: t + 5)
+        #expect(m.state == .paused)
+        m.barPolled(over: false, byUser: true)
+        m.advance(pointer: .zero, now: t + 7)
+        #expect(m.state == .idle)
+    }
+
+    @Test func workThatGoesOnAfterAPauseShowsAgain() {
+        let m = BuddyModel()
+        m.visible = false
+        m.set(state: .paused, text: "Paused")
+        m.set(state: .working)
+        m.advance(pointer: .zero, now: BuddyModel.now + 60)
+        #expect(m.state == .working)
+    }
+
     @Test func aQuestionAlwaysShows() {
         for s in BuddyState.allCases { #expect(face(s, asking: true, age: 99) == .question) }
     }
