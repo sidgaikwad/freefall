@@ -215,6 +215,21 @@ final class AppState: ObservableObject {
     /// on). Off: Freefall asks only before quitting an app or closing a window
     /// or tab. Sent to the brain in session.create.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
+    /// Ask before a message goes to Claude Code (default on). The first yes
+    /// turns it off; the brain already knows that one, so the session goes on.
+    @Published var askClaudeCode: Bool {
+        didSet {
+            defaults.set(askClaudeCode, forKey: "askClaudeCode")
+            captureChanged(oldValue != askClaudeCode && !keepingYes)
+        }
+    }
+    private var keepingYes = false
+    func remember(_ kind: String) {
+        guard kind == "code_send" else { return }
+        keepingYes = true
+        askClaudeCode = false
+        keepingYes = false
+    }
     /// How long a question waits, seconds. No answer in time is a no, and a
     /// yes needs the pointer to reach the pill, rest there and click: the old
     /// 3 s ended most tasks before anyone could answer. The brain waits 60.
@@ -641,6 +656,7 @@ final class AppState: ObservableObject {
         driveConsent = d.bool(forKey: "driveConsent")
         handsFree = d.bool(forKey: "handsFree")  // off until turned on
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
+        askClaudeCode = d.object(forKey: "askClaudeCode") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? Self.defaultCountdown
         countdown = Self.clampedCountdown(storedCountdown)
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? false  // the star bar shows instead (StarBar.swift)
@@ -1177,6 +1193,7 @@ final class AppState: ObservableObject {
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
+        cfg.codeSendAllowed = !askClaudeCode
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
         cfg.restsScreen = true
@@ -1232,6 +1249,7 @@ final class AppState: ObservableObject {
     /// so tests can drive a session that never connects anywhere.
     func wire(_ s: ClientSession) {
         let url = s.config.brainURL  // scrubbed from what the UI and the log show
+        s.events.remembered = { [weak self] in self?.remember($0) }
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected

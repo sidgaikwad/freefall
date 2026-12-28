@@ -131,6 +131,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     /// false: the user turned confirmations off; the brain asks only before
     /// quitting an app or closing a window or tab.
     public var confirmations: Bool?
+    /// true: the user once allowed a message to Claude Code (ConfirmRequest.remember).
+    public var code_send_allowed: Bool?
     /// Optional features this client implements: "ax.query", "live", "voice.out",
     /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
@@ -140,7 +142,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var platform: String?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
-                capture: CaptureMode = .defaultMode, confirmations: Bool = true,
+                capture: CaptureMode = .defaultMode, confirmations: Bool = true, codeSendAllowed: Bool = false,
                 capabilities: [String]? = Freefall.capabilities) {
         self.client = client
         self.displays = displays
@@ -150,6 +152,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.target_app = targetApp
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
+        self.code_send_allowed = codeSendAllowed ? true : nil
         self.capabilities = capabilities
         self.platform = "macos"
     }
@@ -678,6 +681,8 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var cmd_id: String?
     public var summary: String
     public var countdown_s: Double
+    /// "code_send": a yes also covers the next messages to Claude Code.
+    public var remember: String?
     public init(confirmID: String, cmdID: String?, summary: String, countdown: Double) {
         self.confirm_id = confirmID
         self.cmd_id = cmdID

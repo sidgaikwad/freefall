@@ -20,6 +20,9 @@ public struct SessionConfig {
     /// Ask before sending, deleting, paying or entering credentials. Off: ask
     /// only before quitting an app or closing a window or tab.
     public var confirmations = true
+    /// The user once allowed a message to Claude Code: the next ones go
+    /// without a question (Settings > Safety).
+    public var codeSendAllowed = false
     /// How long the confirmation pill waits before answering no. The brain's
     /// countdown is a backstop (it keeps the request open longer); Settings
     /// picks this shorter one. 10 matches the old hard cap.
@@ -108,6 +111,8 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    /// A yes the brain keeps for this kind of question ("code_send").
+    public var remembered: (String) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -149,6 +154,8 @@ public final class ClientSession {
     /// too, it never clears.
     private(set) var closed = false
     private var planning = false
+    /// The open question whose yes is kept: its id and kind.
+    private var remembers: [String: String] = [:]
     private var takeoverPending = false
     var acceptsTakeover: Bool {
         config.interruptsOnInput && !takeoverPending && !stopped &&
@@ -367,6 +374,7 @@ public final class ClientSession {
     var capabilities: [String] {
         var c = Freefall.capabilities
         if overlay != nil {
+            c.append("confirm.remember")
             c.append("say.stream")  // the bubble shows a say line's words as they stream
             c.append("draw")
             if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
@@ -424,6 +432,7 @@ public final class ClientSession {
         overlay?.model.onConfirm = { [weak self] id, ok in
             if ok { self?.tap?.userAllowed() }  // before the step runs
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
+            if let kind = self?.remembers.removeValue(forKey: id), ok { self?.events.remembered(kind) }
         }
         overlay?.drawing.store.onEvent = { [weak self] e in
             guard let self, !self.stopped else { return }
@@ -459,7 +468,8 @@ public final class ClientSession {
     func opened() {
         let displays = Displays.all().map(Displays.info)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
-                                   capture: config.captureMode, confirmations: config.confirmations, capabilities: capabilities)
+                                   capture: config.captureMode, confirmations: config.confirmations,
+                                   codeSendAllowed: config.codeSendAllowed, capabilities: capabilities)
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -1596,6 +1606,7 @@ public final class ClientSession {
 
     func confirm(_ r: ConfirmRequest) {
         if let o = overlay {
+            remembers = r.remember.map { [r.confirm_id: $0] } ?? [:]  // one question at a time
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
         } else {
