@@ -261,9 +261,27 @@ struct PopoverView: View {
         }
     }
 
+    /// Hands-free: "Friday, ..." instead of holding the talk keys.
+    var handsFreeToggle: some View {
+        HStack(spacing: 8) {
+            Circle().fill(state.handsFree ? P.canopy : P.ink3).frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Hands-free").font(T.label).foregroundStyle(P.ink)
+                Text(state.handsFreeNote ?? state.handsFreeDetail).font(T.caption)
+                    .foregroundStyle(state.handsFreeNote == nil ? P.ink2 : P.cutaway)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(get: { state.handsFree }, set: { state.setHandsFree($0) }))
+                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                .accessibilityLabel("Hands-free")
+        }
+    }
+
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            liveToggle.padding(.bottom, 3)
+            liveToggle
+            handsFreeToggle.padding(.bottom, 3)
             ModeSegments(mode: state.modePick, driveAllowed: state.driveConsent)
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."

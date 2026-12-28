@@ -442,12 +442,24 @@ final class AppState: ObservableObject {
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
-    @Published var status: ConnectionStatus = .off
+    @Published var status: ConnectionStatus = .off { didSet { updateHandsFree() } }
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
-    @Published var listening = false
-    @Published var live = false
+    @Published var listening = false { didSet { updateHandsFree() } }
+    @Published var live = false { didSet { updateHandsFree() } }
+    /// Hands-free (HandsFree.swift): the microphone stays open for "Friday, ...".
+    @Published var handsFree = false {
+        didSet {
+            guard handsFree != oldValue else { return }
+            defaults.set(handsFree, forKey: "handsFree")
+            updateHandsFree()
+        }
+    }
+    /// Why it is off, under the switch.
+    @Published var handsFreeNote: String?
+    var screenAsleep = false
+    var screenLocked = false
     @Published var liveDetail: String?
     /// Why the last Live start failed, from the brain's live.state; shown
     /// under the Live switch until Live is turned on again.
@@ -540,6 +552,7 @@ final class AppState: ObservableObject {
     var forcedMode: InputMode?
     var session: ClientSession?
     let mic: any MicrophoneStreaming
+    let handsFreeMic: HandsFreeMic
     var audioSeq: UInt32 = 0
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
     var audioClock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -564,12 +577,13 @@ final class AppState: ObservableObject {
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
-         mic: any MicrophoneStreaming = MicStreamer()) {
+         mic: any MicrophoneStreaming = MicStreamer(), wakeMic: any MicrophoneStreaming = MicStreamer()) {
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
         self.microphones = microphones
         self.mic = mic
+        handsFreeMic = HandsFreeMic(mic: wakeMic)
         let d = store
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
@@ -622,6 +636,7 @@ final class AppState: ObservableObject {
             d.set(true, forKey: "providerPickedForMe")
         }
         driveConsent = d.bool(forKey: "driveConsent")
+        handsFree = d.bool(forKey: "handsFree")  // off until turned on
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? Self.defaultCountdown
         countdown = Self.clampedCountdown(storedCountdown)
@@ -670,6 +685,7 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.drawing.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.drawing.store.setPaused(true) }
+        wireHandsFreeMic()
         retireUnfinishedTasks()  // tasks left running at the last quit: the brain that ran them is gone
     }
 
@@ -777,7 +793,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live || handsFreeMic.hearing)
     }
 
     /// The streaming indicator line, while connected.
@@ -1302,7 +1318,8 @@ final class AppState: ObservableObject {
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
-        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
+        s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live || $0.handsFreeMic.hearing } ?? false }
+        wireHandsFree(s)
         s.events.task = { [weak self, weak s] t in
             // Only the current, open session's tasks (public #1445): a late
             // update from a closed or dropped one would bring back a task
@@ -1316,6 +1333,7 @@ final class AppState: ObservableObject {
         }
         s.events.error = { [weak self] e in
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
+            if e.code == "wake" { self?.endHandsFree(e.message) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
             let n = CompanionNotice.error(code: e.code, message: e.message)

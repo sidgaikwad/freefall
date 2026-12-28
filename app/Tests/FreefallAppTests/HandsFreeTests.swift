@@ -1,0 +1,232 @@
+import Foundation
+import FreefallCore
+import Testing
+@testable import FreefallApp
+@testable import FreefallClient
+
+private struct Refused: Error {}
+
+private final class OpenMic: MicrophoneStreaming {
+    var onChunk: ((Data) -> Void)?
+    var onLevel: ((Double) -> Void)?
+    var deviceID: UInt32?
+    var refuses = false
+    private(set) var starts = 0
+    private(set) var open = false
+
+    func start() throws {
+        starts += 1
+        if refuses { throw Refused() }
+        open = true
+    }
+
+    func stop() { open = false }
+    func emit() { onChunk?(Data(repeating: 0, count: 1920)) }
+}
+
+private struct Rig {
+    let state: AppState
+    let session: ClientSession
+    let mic: OpenMic
+    let talkMic: OpenMic
+    let store: UserDefaults
+    let sent: Sent
+
+    final class Sent { var wake: [Bool] = [] }
+}
+
+/// A connected app with a speech model on this Mac; nothing connects or listens.
+@MainActor
+private func rig(_ name: String, brainTakesIt: Bool? = true, speech: String = "parakeet:v3", url: String? = nil) throws -> Rig {
+    KeychainStore.service = "ai.freefall.hands-free-tests"
+    let suite = "ai.freefall.app.hands-free-tests.\(name)"
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.removePersistentDomain(forName: suite)
+    let mic = OpenMic(), talkMic = OpenMic()
+    let s = AppState(store: store, mic: talkMic, wakeMic: mic)
+    s.keyIsSaved = { _ in false }
+    s.speechModel = speech
+    s.provider = "OpenAI"
+    s.model = "gpt-6-luna"
+    s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: true)))
+    s.startAudioWatch = { _ in { } }
+    s.handsFreeMic.startWatch = { _ in { } }
+    s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+    s.recordReadiness = { _ in }
+    var config = SessionConfig()
+    config.captureEnabled = false
+    if let url { config.brainURL = try #require(URL(string: url)) }
+    let session = ClientSession(config: config, overlay: s.overlay)
+    let sent = Rig.Sent()
+    session.connection.sentTap = { env in
+        guard env.type == EventType.inputAudioWake, case .object(let o) = env.data, case .bool(let on)? = o["on"] else { return }
+        sent.wake.append(on)
+    }
+    s.wire(session)
+    s.session = session
+    var created = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s1","displays":[],"modes":[],"mode":"drive"}"#.utf8))
+    created.wake = brainTakesIt
+    #expect(session.created(created))
+    session.stateTimer?.invalidate()
+    return Rig(state: s, session: session, mic: mic, talkMic: talkMic, store: store, sent: sent)
+}
+
+@MainActor @Suite(.serialized) struct HandsFreeTests {
+    @Test func itIsOffUntilTurnedOnAndThenKept() throws {
+        let r = try rig("kept")
+        r.state.status = .connected
+        #expect(!r.state.handsFree && !r.mic.open && r.sent.wake.isEmpty)
+        r.state.setHandsFree(true)
+        #expect(r.state.handsFree && r.mic.open && r.sent.wake == [true])
+        #expect(r.store.bool(forKey: "handsFree"))
+        #expect(AppState(store: r.store, mic: OpenMic(), wakeMic: OpenMic()).handsFree, "on again at the next launch")
+        r.state.setHandsFree(false)
+        #expect(!r.mic.open && r.sent.wake == [true, false] && !r.store.bool(forKey: "handsFree"))
+    }
+
+    @Test func itWaitsForTheConnection() throws {
+        let r = try rig("connection")
+        r.state.status = .connecting
+        r.state.setHandsFree(true)
+        #expect(r.state.handsFree && !r.mic.open)
+        r.state.status = .connected
+        #expect(r.mic.open && r.sent.wake == [true])
+        r.state.status = .unreachable("gone")
+        #expect(!r.mic.open && r.state.handsFree, "it starts again with the next connection")
+    }
+
+    @Test func speechThatGoesToACompanyIsRefused() throws {
+        let r = try rig("cloud", speech: "")
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        #expect(!r.state.handsFree && !r.mic.open)
+        #expect(r.state.handsFreeNote == AppState.handsFreeNeedsLocalSpeech)
+    }
+
+    @Test func aBrainThatDoesNotTakeItTurnsItOff() throws {
+        let r = try rig("old", brainTakesIt: nil)
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        #expect(!r.state.handsFree && !r.mic.open && r.sent.wake.isEmpty)
+        #expect(r.state.handsFreeNote == AppState.handsFreeNeedsLocalSpeech)
+    }
+
+    @Test func aBrainOnAnotherComputerNeverHearsIt() throws {
+        let r = try rig("remote", url: "wss://192.168.1.20:8765/v1/session")
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        #expect(!r.state.handsFree && !r.mic.open && r.sent.wake.isEmpty)
+    }
+
+    @Test func itPausesForPushToTalkAndTheLockedScreen() throws {
+        let r = try rig("pause")
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        r.state.startListening()
+        #expect(r.talkMic.open && !r.mic.open)
+        r.state.stopListening()
+        #expect(!r.talkMic.open && r.mic.open)
+        r.state.screenLocked = true
+        r.state.updateHandsFree()
+        #expect(!r.mic.open && r.state.handsFree)
+        r.state.screenLocked = false
+        r.state.updateHandsFree()
+        #expect(r.mic.open && r.sent.wake == [true, false, true, false, true])
+    }
+
+    @Test func escTwiceTurnsItOffAndThePillsStopDoesNot() throws {
+        let r = try rig("esc")
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        r.session.userStop()
+        #expect(r.state.handsFree && r.mic.open)
+        r.session.userInput(.killAll)
+        #expect(!r.state.handsFree && !r.mic.open)
+        #expect(r.state.overlay.model.labelText == AppState.handsFreeStopped)
+        r.session.userInput(.killAll)
+        #expect(r.state.overlay.model.labelText == ClientSession.stoppedLabel)
+    }
+
+    @Test func aMicrophoneThatGoesSilentIsOpenedAgainAndThenGivenUp() throws {
+        let r = try rig("watch")
+        var now: TimeInterval = 50
+        r.state.handsFreeMic.clock = { now }
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        now += 2
+        r.mic.emit()
+        now += 2.5
+        r.state.handsFreeMic.check()
+        #expect(r.mic.starts == 1, "sound came 2.5 s ago")
+        now += 1
+        r.state.handsFreeMic.check()
+        #expect(r.mic.starts == 2 && r.mic.open)
+        r.mic.emit()
+        r.state.handsFreeMic.check()
+        r.mic.refuses = true
+        for _ in 0..<3 {
+            #expect(r.state.handsFree)
+            now += 3
+            r.state.handsFreeMic.check()
+        }
+        #expect(!r.state.handsFree && r.state.handsFreeNote == AppState.handsFreeMicStopped)
+    }
+
+    @Test func theBrainsFailureTurnsItOff() throws {
+        let r = try rig("failure")
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        let why = "Hands-free stopped: speech model not ready."
+        r.session.handle(Envelope(type: EventType.error, ts: 0, data: ["code": "wake", "message": .string(why)]))
+        #expect(!r.state.handsFree && !r.mic.open && r.state.handsFreeNote == why)
+    }
+
+    private func heard(_ r: Rig, _ state: String, _ text: String? = nil) {
+        var data: [String: JSONValue] = ["state": .string(state)]
+        if let text { data["text"] = .string(text) }
+        r.session.handle(Envelope(type: EventType.wakeHeard, ts: 0, data: .object(data)))
+    }
+
+    @Test func theStarShowsOnlyOnceItsNameIsHeard() throws {
+        let r = try rig("star")
+        let model = r.state.overlay.model
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        #expect(model.state == .idle && !r.state.menuBarActivity.isActive, "an open microphone alone shows nothing")
+        heard(r, "listening")
+        #expect(model.state == .listening && r.state.handsFreeMic.hearing)
+        r.session.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening"]))
+        #expect(model.state == .listening)
+        heard(r, "request", "open GitHub")
+        #expect(model.state == .thinking && !r.state.handsFreeMic.hearing)
+        model.set(state: .idle)
+        heard(r, "listening")
+        heard(r, "idle")
+        #expect(model.state == .idle)
+    }
+
+    @Test func aQuestionOnScreenIsNotAnsweredByTheName() throws {
+        let r = try rig("question")
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        let model = r.state.overlay.model
+        for busy in [BuddyState.waiting, .working, .thinking] {
+            model.set(state: busy)
+            heard(r, "listening")
+            heard(r, "request", "open GitHub")
+            #expect(model.state == busy)
+        }
+    }
+
+    @Test func aRequestAfterStopRunsAgain() throws {
+        let r = try rig("resume")
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        r.session.userStop()
+        #expect(r.session.stopped)
+        heard(r, "listening")
+        #expect(r.session.stopped)
+        heard(r, "request", "open GitHub")
+        #expect(!r.session.stopped)
+    }
+}
