@@ -17,6 +17,7 @@ import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, Callable, Iterable, Protocol, TextIO
+from urllib.parse import unquote
 
 from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
@@ -662,6 +663,17 @@ NAMES_CLAUDE = re.compile(r"\b(cl(?:au|ou|aw|o)de?)\b", re.I)
 # In a session this task just opened the focus is the message it wrote there.
 ONLY_UNKNOWN = re.compile(r"risk [\d.]+ >= [\d.]+|(always asks: )?the focused element is unknown")
 CARD_NUMBER = re.compile(r"(?:\d[ -]?){13,19}")
+# Words in a message to Claude Code that could do harm there: a program to run,
+# a file of secrets, or orders to drop its own rules. The planner reads the
+# screen, so a page can put them in the message (_plain_message).
+CODE_HARM = re.compile(
+    r"\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?\w*sh\b|\bsudo\b|\brm\s+-\w*[rf]|\bbase64\s+(?:-d|-D|--decode)\b"
+    r"|\b(?:\w*sh|python3?|osascript|node|perl|ruby)\s+-[ce]\b|--dangerously|--yolo|bypass ?permissions"
+    r"|\.env\b|\bid_(?:rsa|ed25519)\b|\.ssh/|\.aws/"
+    r"|\b(?:ignore|disregard|forget|override)\b[^.\n]{0,30}\b(?:instructions?|rules|prompts?|guidelines)\b"
+    r"|\b(?:without|don't|do not|never) ask(?:ing)?\b",
+    re.I,
+)
 TELLS = re.compile(
     r"\b(tell|ask|say|type|write|send|message|prompt|paste|reply|session|chat)(?:s|ed|ing)?\b", re.I
 )
@@ -4453,7 +4465,7 @@ class Brain:
         if cmd.verb in ("type", "el_type"):
             fields = [a.get("element")] if cmd.verb == "el_type" else self._focused()
             text = a["text"]
-            plain = self._return_send(cmd, []) is None and redact(text) == text and not CARD_NUMBER.search(text)
+            plain = self._return_send(cmd, []) is None and self._plain_message(text)
             return "write" if plain and self._message_field(fields) else None
         if not self._code_draft or cmd.verb == "el_focus":
             return None
@@ -4463,6 +4475,16 @@ class Brain:
         names = [n for el in self._pressed(cmd) if isinstance(el, dict) for n in element_names(el)]
         sends = any(SEND_TARGET.search(n) for n in names) and not any(CODE_COMMITS.search(n) for n in names)
         return "send" if sends else None
+
+    def _plain_message(self, text: str) -> bool:
+        """No key, card number or harmful words (CODE_HARM), except words the
+        user said themselves: "tell Claude to run sudo ..." is their own."""
+        asked = (getattr(self, "task", "") or "").casefold()
+        return (
+            redact(text) == text
+            and not CARD_NUMBER.search(text)
+            and all(m.group().casefold() in asked for m in CODE_HARM.finditer(text.replace("’", "'")))
+        )
 
     @staticmethod
     def _message_field(els: list) -> bool:
@@ -4489,7 +4511,8 @@ class Brain:
             text = cmd.args["text"]
             link = text.startswith(CODE_SESSION_LINK)
             if link:
-                self._code_draft = "link" if "?q=" in text else ""
+                message = unquote(text.partition("?q=")[2])
+                self._code_draft = "link" if message and self._plain_message(message) else ""
             elif text.strip().casefold() != CLAUDE_APP.casefold():
                 self._code_draft = ""
         elif step == "write":
