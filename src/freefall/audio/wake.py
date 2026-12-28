@@ -135,12 +135,13 @@ class WakeListener:
         self._samples = 0
         self._sentence = 0
         self._began: float | None = None  # when the sentence being said started
-        self._ours = False  # that sentence is for Freefall
+        self._ours = False  # that sentence seems to be for Freefall
+        self._awaited = False  # it is, whatever its words: Freefall was listening for it
         self._checks: list[float] = []
         self._until: float | None = None  # the next sentence is for Freefall when it starts before this
         self._give_up = 0.0
         self._held = ""  # the start of a request that goes on after a pause
-        self._queue: list[tuple[str, int, bytes, bool]] = []  # kind, sentence, sound, ours
+        self._queue: list[tuple[str, int, bytes, bool, bool]] = []  # kind, sentence, sound, ours, awaited
         self._worker: asyncio.Task | None = None
 
     @property
@@ -158,10 +159,11 @@ class WakeListener:
                 if event.kind == "start":
                     self._sentence += 1
                     self._began, self._checks = self.now, list(self.CHECKS_S)
-                    self._ours, self._until = self._until is not None, None
+                    self._ours = self._awaited = self._until is not None
+                    self._until = None
                 elif event.kind == "end":
-                    self._add("end", event.pcm, self._ours)
-                    self._began, self._ours = None, False
+                    self._add("end", event.pcm, self._ours, self._awaited)
+                    self._began, self._ours, self._awaited = None, False, False
             self._due()
 
     def close(self) -> None:
@@ -185,23 +187,23 @@ class WakeListener:
     def _busy(self) -> bool:
         return self._worker is not None and not self._worker.done()
 
-    def _add(self, kind: str, pcm: bytes, ours: bool) -> None:
+    def _add(self, kind: str, pcm: bytes, ours: bool, awaited: bool = False) -> None:
         if len(self._queue) >= self.MAX_WAITING:  # the computer is behind: other talk goes first
             self._queue.pop(next((i for i, item in enumerate(self._queue) if not item[3]), 0))
-        self._queue.append((kind, self._sentence, pcm, ours))
+        self._queue.append((kind, self._sentence, pcm, ours, awaited))
         if not self._busy():
             self._worker = asyncio.get_running_loop().create_task(self._work())
 
     async def _work(self) -> None:
         try:
             while self._queue and not self.closed:
-                kind, sentence, pcm, ours = self._queue.pop(0)
+                kind, sentence, pcm, _, awaited = self._queue.pop(0)
                 if kind == "expired":
                     await self._finish(self._held)
                 elif kind == "check":
                     await self._check(sentence, pcm)
                 else:
-                    await self._ended(pcm, ours)
+                    await self._ended(pcm, awaited)
         except Exception as exc:
             self.close()
             await self._failed(exc)
@@ -219,7 +221,10 @@ class WakeListener:
             self._ours = True
             await self._listen()
 
-    async def _ended(self, pcm: bytes, ours: bool) -> None:
+    async def _ended(self, pcm: bytes, awaited: bool) -> None:
+        """Only a sentence Freefall was waiting for counts without its name. A
+        first reading that heard the name, and the whole sentence did not
+        ("... told Friday to make the list"), was wrong."""
         text = clean_transcript(await self._transcribe(pcm))
         heard = parse(text)
         if heard is not None:
@@ -228,9 +233,9 @@ class WakeListener:
             await self._decide(heard.request)
         elif heard is not None:
             await self._wait(self.FOLLOW_S)
-        elif ours and _says_something(text):
+        elif awaited and _says_something(text):
             await self._decide(f"{self._held} {text}".strip())
-        elif ours:
+        elif awaited:
             await self._wait(self.GOES_ON_S)  # a cough or an "um": still listening
         elif self._until is None and not self._ours:
             await self._finish("")
@@ -246,7 +251,7 @@ class WakeListener:
         """The next sentence is for Freefall. It may have started already."""
         await self._listen()
         if self._began is not None:
-            self._ours = True
+            self._ours = self._awaited = True
         else:
             self._until = min(self.now + seconds, self._give_up)
 

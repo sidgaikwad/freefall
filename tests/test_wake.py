@@ -170,6 +170,30 @@ def test_other_talk_is_dropped_and_never_shown():
     assert r.events == [] and r.requests == []
 
 
+def test_a_first_reading_that_was_wrong_starts_nothing():
+    """Dictating "I told Friday to make the list": the first second was read
+    as "Friday, make the list", the whole sentence was not."""
+
+    async def run():
+        r = Room()
+        whole = r.transcribe
+
+        async def transcribe(pcm):
+            text = await whole(pcm)
+            early = text.startswith("so I told") and len(pcm) < RATE * 2 * 2.5
+            return "Friday make the list" if early else text
+
+        r.w._transcribe = transcribe
+        await r.sound(0.5, 3)
+        await r.speak("so I told Friday to make the list of all the companies on GitHub today")
+        await r.speak("Friday open Mail")
+        return r
+
+    r = asyncio.run(run())
+    assert r.events[:2] == ["listening", "idle"]
+    assert r.requests == ["open Mail"]
+
+
 def test_requests_one_after_the_other():
     r = room("Friday open Mail", "nice weather today", "Friday stop")
     assert r.requests == ["open Mail", "stop"]
