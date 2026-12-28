@@ -118,6 +118,7 @@ public struct SessionEvents {
     public var liveActivity: (LiveActivity) -> Void = { _ in }
     /// Hands-free heard its name, a request, or nothing more.
     public var wakeHeard: (WakeHeard) -> Void = { _ in }
+    public var voiceLearning: (VoiceLearning) -> Void = { _ in }
     /// The user pressed Esc twice (not the pill's Stop).
     public var escapedTwice: () -> Void = {}
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
@@ -231,6 +232,11 @@ public final class ClientSession {
     public private(set) var takesWake = false
     /// Hands-free is on in this session.
     public private(set) var wakeOn = false
+    public private(set) var wakeOnlyMe = false
+    /// The brain can tell voices apart, and knows the user's. nil: it cannot.
+    public private(set) var voiceKnown: Bool?
+    /// The open microphone hears the lines the user reads (`learnVoice`).
+    public private(set) var learningVoice = false
     /// Whether the app's microphone is capturing right now (push to talk
     /// held, or Live on). The app owns the microphone, so it answers; nil
     /// counts Live alone. Read on the main thread, where brain events land.
@@ -528,6 +534,7 @@ public final class ClientSession {
         }
         brainVerified = true
         takesWake = c.wake == true
+        voiceKnown = c.voice_known
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -826,16 +833,48 @@ public final class ClientSession {
     }
 
     /// Hands-free on or off. Off drops what the brain heard but had not started.
-    public func setWake(_ on: Bool) {
-        guard on != wakeOn, takesWake else { return }
+    /// `onlyMe`: the brain answers the learned voice and no other.
+    public func setWake(_ on: Bool, onlyMe: Bool = false) {
+        guard takesWake, on != wakeOn || (on && onlyMe != wakeOnlyMe) else { return }
         wakeOn = on
-        send(EventType.inputAudioWake, ["on": on])
+        wakeOnlyMe = onlyMe
+        send(EventType.inputAudioWake, on && onlyMe ? ["on": true, "only_me": true] : ["on": on])
         if !on, overlay?.model.state == .listening, !microphoneCapturing { overlay?.model.set(state: .idle) }
+    }
+
+    /// Teaches the brain the user's voice, one line at a time (`VoiceLearning`).
+    public func learnVoice() {
+        guard voiceKnown != nil else { return }
+        learningVoice = true
+        send(EventType.voiceLearn, ["action": "start"])
+    }
+
+    public func stopLearningVoice() {
+        guard learningVoice else { return }
+        learningVoice = false
+        send(EventType.voiceLearn, ["action": "stop"])
+    }
+
+    public func forgetVoice() {
+        guard voiceKnown != nil else { return }
+        learningVoice = false
+        send(EventType.voiceLearn, ["action": "forget"])
+    }
+
+    private func voiceLearning(_ l: VoiceLearning) {
+        if l.state == VoiceLearning.read {
+            guard learningVoice else { return }  // left meanwhile
+        } else {
+            learningVoice = false
+        }
+        if l.state == VoiceLearning.done { voiceKnown = true }
+        if l.state == VoiceLearning.forgotten { voiceKnown = false }
+        events.voiceLearning(l)
     }
 
     /// The open microphone. Never kept, and never mixed with a push to talk.
     public func sendWakeAudio(_ chunk: Data, seq: UInt32) {
-        guard mayTalk, wakeOn else { return }
+        guard mayTalk, wakeOn || learningVoice else { return }
         connection.send(media: MediaFrame(kind: .wake, ts: clock.now(), seq: seq, payload: chunk))
     }
 
@@ -1580,6 +1619,8 @@ public final class ClientSession {
             }
         case EventType.wakeHeard:
             if let w = try? env.payload(WakeHeard.self) { wakeHeard(w) }
+        case EventType.voiceLearning:
+            if let l = try? env.payload(VoiceLearning.self) { voiceLearning(l) }
         case EventType.clockReport:
             if let c = try? env.payload(ClockReport.self) { events.clock(c) }
         case EventType.error:

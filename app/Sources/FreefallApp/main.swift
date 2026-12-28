@@ -460,6 +460,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 }
             }
         }
+        if name == "settings" {
+            // A lesson for the user's voice keeps the microphone open: not
+            // behind a closed window.
+            _ = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated { self?.state.stopLearningVoice() }
+            }
+        }
         w.isReleasedWhenClosed = false
         w.center()
         windows[name] = w

@@ -484,6 +484,16 @@ final class AppState: ObservableObject {
     }
     /// Why it is off, under the switch.
     @Published var handsFreeNote: String?
+    /// Hands-free answers the learned voice and no other (OnlyMyVoice.swift).
+    @Published var onlyMyVoice = false {
+        didSet {
+            guard onlyMyVoice != oldValue else { return }
+            defaults.set(onlyMyVoice, forKey: "onlyMyVoice")
+            updateHandsFree()
+        }
+    }
+    /// The line to read while the voice is learned, or how that ended.
+    @Published var voiceLesson: VoiceLearning?
     var screenAsleep = false
     var screenLocked = false
     @Published var liveDetail: String?
@@ -663,6 +673,7 @@ final class AppState: ObservableObject {
         }
         driveConsent = d.bool(forKey: "driveConsent")
         handsFree = d.bool(forKey: "handsFree")  // off until turned on
+        onlyMyVoice = d.bool(forKey: "onlyMyVoice")  // on once a voice is learned
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         askClaudeCode = d.object(forKey: "askClaudeCode") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? Self.defaultCountdown

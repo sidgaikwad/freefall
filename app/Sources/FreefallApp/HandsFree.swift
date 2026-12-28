@@ -144,16 +144,18 @@ extension AppState {
             endHandsFree(Self.handsFreeNeedsLocalSpeech)  // comes back here with the switch off
             return
         }
-        let wanted = ready && session != nil && !listening && !live && !screenAsleep && !screenLocked
-        guard wanted != handsFreeMic.running else { return }
-        if wanted {
-            session?.setWake(true)
+        let free = session != nil && !listening && !live && !screenAsleep && !screenLocked
+        let wanted = ready && free
+        let lesson = learningVoice && status == .connected && here && free
+        if learningVoice, !lesson { return stopLearningVoice() }  // comes back here
+        if wanted { session?.setWake(true, onlyMe: onlyMyVoice) }
+        if wanted || lesson {
             handsFreeMic.start()
-        } else {
+        } else if handsFreeMic.running {
             handsFreeMic.stop()
             overlay.model.setMicLevel(0)
-            session?.setWake(false)
         }
+        if !wanted { session?.setWake(false) }
     }
 
     /// Set once in init.
@@ -163,6 +165,7 @@ extension AppState {
         handsFreeMic.muted = { [weak self] in self?.session?.isSpeaking ?? false }
         handsFreeMic.onLevel = { [weak self] in self?.overlay.model.setMicLevel($0) }
         handsFreeMic.onFailure = { [weak self] in
+            self?.endLesson(Self.handsFreeMicStopped)
             self?.endHandsFree(Self.handsFreeMicStopped)
             self?.overlay.model.showError("Hands-free is off: no microphone")
         }
@@ -174,8 +177,14 @@ extension AppState {
             self.handsFreeMic.hearing = w.state == WakeHeard.listening && self.handsFreeMic.running
             if !self.handsFreeMic.hearing, !self.listening, !self.live { self.overlay.model.setMicLevel(0) }
         }
+        s.events.voiceLearning = { [weak self, weak s] l in
+            guard let self, let s, self.session === s else { return }
+            self.voiceLearning(l)
+        }
         s.events.escapedTwice = { [weak self, weak s] in
-            guard let self, let s, self.session === s, self.handsFree else { return }
+            guard let self, let s, self.session === s else { return }
+            self.stopLearningVoice()
+            guard self.handsFree else { return }
             self.endHandsFree("Esc twice turned it off.")
             self.overlay.model.set(state: .paused, text: Self.handsFreeStopped)
         }
@@ -201,7 +210,9 @@ extension AppState {
     /// What the popover says under the switch.
     var handsFreeDetail: String {
         if !handsFree { return "Say \u{201C}Friday, \u{2026}\u{201D} without holding keys" }
-        if handsFreeMic.running { return "Listening for \u{201C}Friday\u{201D} on this Mac" }
+        if handsFreeMic.running {
+            return onlyMyVoice ? "Listening for \u{201C}Friday\u{201D} in your voice" : "Listening for \u{201C}Friday\u{201D} on this Mac"
+        }
         return listening || live ? "Paused while you talk" : "Starts when Freefall is connected"
     }
 }

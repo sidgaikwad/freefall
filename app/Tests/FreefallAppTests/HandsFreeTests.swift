@@ -32,7 +32,11 @@ private struct Rig {
     let store: UserDefaults
     let sent: Sent
 
-    final class Sent { var wake: [Bool] = [] }
+    final class Sent {
+        var wake: [Bool] = []
+        var onlyMe: [Bool] = []  // for each time it was turned on
+        var voice: [String] = []  // voice.learn
+    }
 }
 
 /// While Freefall talks, and until the room is quiet again, the brain gets
@@ -62,7 +66,7 @@ private struct Rig {
 
 /// A connected app with a speech model on this Mac; nothing connects or listens.
 @MainActor
-private func rig(_ name: String, brainTakesIt: Bool? = true, speech: String = "parakeet:v3", url: String? = nil) throws -> Rig {
+private func rig(_ name: String, brainTakesIt: Bool? = true, voiceKnown: Bool? = nil, speech: String = "parakeet:v3", url: String? = nil) throws -> Rig {
     KeychainStore.service = "ai.freefall.hands-free-tests"
     let suite = "ai.freefall.app.hands-free-tests.\(name)"
     let store = try #require(UserDefaults(suiteName: suite))
@@ -84,13 +88,17 @@ private func rig(_ name: String, brainTakesIt: Bool? = true, speech: String = "p
     let session = ClientSession(config: config, overlay: s.overlay)
     let sent = Rig.Sent()
     session.connection.sentTap = { env in
-        guard env.type == EventType.inputAudioWake, case .object(let o) = env.data, case .bool(let on)? = o["on"] else { return }
+        guard case .object(let o) = env.data else { return }
+        if env.type == EventType.voiceLearn, case .string(let action)? = o["action"] { sent.voice.append(action) }
+        guard env.type == EventType.inputAudioWake, case .bool(let on)? = o["on"] else { return }
         sent.wake.append(on)
+        if on { sent.onlyMe.append(o["only_me"] == .bool(true)) }
     }
     s.wire(session)
     s.session = session
     var created = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s1","displays":[],"modes":[],"mode":"drive"}"#.utf8))
     created.wake = brainTakesIt
+    created.voice_known = voiceKnown
     #expect(session.created(created))
     session.stateTimer?.invalidate()
     return Rig(state: s, session: session, mic: mic, talkMic: talkMic, store: store, sent: sent)
@@ -254,5 +262,94 @@ private func rig(_ name: String, brainTakesIt: Bool? = true, speech: String = "p
         #expect(r.session.stopped)
         heard(r, "request", "open GitHub")
         #expect(!r.session.stopped)
+    }
+
+    // Only my voice (OnlyMyVoice.swift).
+
+    private func lesson(_ r: Rig, _ state: String, _ n: Int? = nil, again: String? = nil) {
+        var data: [String: JSONValue] = ["state": .string(state)]
+        if let n {
+            data["text"] = .string("Line \(n)")
+            data["n"] = .number(Double(n))
+            data["of"] = .number(5)
+        }
+        if let again { data["again"] = .string(again) }
+        r.session.handle(Envelope(type: EventType.voiceLearning, ts: 0, data: .object(data)))
+    }
+
+    @Test func learningAVoiceOpensTheMicrophoneAndThenAnswersOnlyThatVoice() throws {
+        let r = try rig("learn", voiceKnown: false)
+        r.state.status = .connected
+        #expect(r.state.showsOnlyMyVoice && !r.state.voiceKnown && !r.state.onlyMyVoice)
+        r.state.learnVoice()
+        #expect(r.mic.open && r.sent.voice == ["start"] && r.sent.wake.isEmpty, "hands-free itself stays off")
+        lesson(r, "read", 1)
+        #expect(r.state.voiceLesson?.text == "Line 1" && r.state.voiceLesson?.of == 5)
+        lesson(r, "read", 1, again: "Too quiet.")
+        #expect(r.state.voiceLesson?.again == "Too quiet.")
+        lesson(r, "done")
+        #expect(!r.mic.open && r.state.voiceKnown && r.state.onlyMyVoice && !r.state.learningVoice)
+        r.state.setHandsFree(true)
+        #expect(r.mic.open && r.sent.onlyMe == [true])
+        #expect(AppState(store: r.store, mic: OpenMic(), wakeMic: OpenMic()).onlyMyVoice, "kept for the next launch")
+    }
+
+    @Test func theSwitchTellsTheBrainAtOnce() throws {
+        let r = try rig("switch", voiceKnown: true)
+        r.state.status = .connected
+        r.state.setHandsFree(true)
+        r.state.onlyMyVoice = true
+        r.state.onlyMyVoice = false
+        #expect(r.sent.onlyMe == [false, true, false] && r.mic.starts == 1, "the microphone stays as it was")
+    }
+
+    @Test func deletingTheVoiceAnswersEverybodyAgain() throws {
+        let r = try rig("forget", voiceKnown: true)
+        r.state.status = .connected
+        r.state.onlyMyVoice = true
+        r.state.setHandsFree(true)
+        r.state.forgetVoice()
+        #expect(r.sent.voice == ["forget"] && r.state.onlyMyVoice, "until the brain says it is gone")
+        lesson(r, "forgotten")
+        #expect(!r.state.voiceKnown && !r.state.onlyMyVoice && r.sent.onlyMe == [true, false])
+    }
+
+    @Test func aLessonEndsWithTheTalkKeysTheLockEscAndTheConnection() throws {
+        let ends: [(String, (Rig) -> Void)] = [
+            ("cancel", { $0.state.stopLearningVoice() }),
+            ("keys", { $0.state.startListening() }),
+            ("lock", { $0.state.screenLocked = true; $0.state.updateHandsFree() }),
+            ("esc", { $0.session.userInput(.killAll) }),
+            ("gone", { $0.state.status = .unreachable("gone") }),
+        ]
+        for (name, end) in ends {
+            let r = try rig("lesson-\(name)", voiceKnown: false)
+            r.state.status = .connected
+            r.state.learnVoice()
+            #expect(r.mic.open)
+            end(r)
+            #expect(!r.mic.open && !r.state.learningVoice, "\(name)")
+            #expect(r.sent.voice == ["start", "stop"], "\(name)")
+            lesson(r, "read", 2)
+            #expect(!r.state.learningVoice, "a late line opens nothing: \(name)")
+        }
+    }
+
+    @Test func aFailedLessonSaysWhyAndClosesTheMicrophone() throws {
+        let r = try rig("lesson-failed", voiceKnown: false)
+        r.state.status = .connected
+        r.state.learnVoice()
+        lesson(r, "failed", again: "It did not work. Try again.")
+        #expect(!r.mic.open && r.state.voiceLesson?.again == "It did not work. Try again." && !r.state.onlyMyVoice)
+    }
+
+    @Test func aBrainThatCannotTellVoicesApartShowsNothing() throws {
+        let r = try rig("no-voices")
+        r.state.status = .connected
+        #expect(!r.state.showsOnlyMyVoice)
+        r.state.learnVoice()
+        #expect(!r.mic.open && r.sent.voice.isEmpty)
+        r.state.onlyMyVoice = true  // the model was removed since
+        #expect(r.state.showsOnlyMyVoice, "it can still be turned off")
     }
 }

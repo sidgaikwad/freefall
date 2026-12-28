@@ -427,6 +427,7 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
+            OnlyMyVoiceSection(state: state)
             // Only chooses an output voice: hidden while Freefall does not speak back.
             if Freefall.voiceOutput { spokenReplies }
         }
