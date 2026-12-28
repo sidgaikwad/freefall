@@ -289,6 +289,8 @@ While a task runs you can cut in without the name: "no, that's wrong, open the s
 
 It needs a speech model on this Mac (Settings > Voice), pauses while the Mac is locked, and is off until you turn it on. Esc twice turns it off.
 
+**Only my voice.** Friday can answer you and leave everybody else alone. Get the voice model once (29 MB: `freefall speech-model install campplus:en`), restart Freefall, then press Learn my voice in Settings > Voice and read five short lines. From then on a hands-free sentence in another voice starts nothing, answers nothing and corrects nothing; only "stop" works for everybody. This Mac keeps 512 numbers that describe your voice in `~/.freefall/voice.json`, no sound, and nothing about it is sent anywhere. The same place turns it off, learns your voice again or deletes it. It is a filter, not a lock: a recording of you, or a very similar voice, can pass, and with a cold or in a loud room it may miss you. The talk keys never check.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.
