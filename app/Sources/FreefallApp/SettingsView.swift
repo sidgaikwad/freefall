@@ -388,7 +388,7 @@ struct SettingsView: View {
                     }
                 }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live or Hands-free is on. Hands-free (in the menu bar window) waits for \u{201C}Friday\u{201D}: this Mac listens, and only what follows its name is used. A chosen microphone that is unplugged falls back to the system default.")
+                Text("The microphone opens while you hold the talk keys, and stays open while Live or Hands-free is on. Hands-free (in the menu bar window, once a speech model below is on this Mac) waits for \u{201C}Friday\u{201D}: this Mac listens, and only what follows its name is used. A chosen microphone that is unplugged falls back to the system default.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {

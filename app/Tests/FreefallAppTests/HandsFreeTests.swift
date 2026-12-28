@@ -98,6 +98,7 @@ private func rig(_ name: String, brainTakesIt: Bool? = true, speech: String = "p
     @Test func speechThatGoesToACompanyIsRefused() throws {
         let r = try rig("cloud", speech: "")
         r.state.status = .connected
+        #expect(!r.state.showsHandsFree, "no switch where it cannot work")
         r.state.setHandsFree(true)
         #expect(!r.state.handsFree && !r.mic.open)
         #expect(r.state.handsFreeNote == AppState.handsFreeNeedsLocalSpeech)

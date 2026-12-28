@@ -113,6 +113,9 @@ extension AppState {
         if status != .connected && status != .connecting { connect() }
     }
 
+    /// The switch shows where it can work: with a speech model on this Mac.
+    var showsHandsFree: Bool { handsFree || handsFreeNote != nil || voiceKeptLocal || voiceStaysLocal }
+
     /// Off, with the reason under the switch.
     func endHandsFree(_ why: String) {
         guard handsFree else { return }
