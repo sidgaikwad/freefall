@@ -6,3 +6,4 @@ snapshots/
 .hyperframes/
 node_modules/
 .transcode-cache/
+.thumbnails/
