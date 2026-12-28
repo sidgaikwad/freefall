@@ -73,7 +73,7 @@ print(f'film body ends at {END:.1f} s'); print({k: round(v, 2) for k, v in start
 if '--audio' in sys.argv: sys.exit()
 
 # What gets filled in from the pixels around it: x, y, w, h in points of the screen, and when (recording seconds).
-P = [(1086, 105, 270, 36, 16.2, 999), (120, 66, 78, 29, 16.2, 999), (1337, 153, 50, 52, 16.45, 999),
+P = [(1086, 105, 270, 36, 15.78, 999), (120, 66, 78, 29, 15.78, 999), (1337, 153, 50, 52, 15.78, 999),
      (264, 154, 76, 32, 881.03, 999),
      (203, 625, 138, 28, 629, 638), (203, 625, 138, 28, 677, 685.3), (203, 625, 138, 28, 702, 705.8)]
 for a, b in [(638.1, 660), (685.4, 688), (706, 708)]:      # this week's calendar, with other events in it
