@@ -1005,12 +1005,14 @@ class Session:
         check = None
         if only_me:
             # Asked to answer one voice and unable to: nobody is answered.
-            voice = voice_match.load() if self.knows_voices() else None
-            if voice is None:
+            if not self.knows_voices() or voice_match.load() is None:
                 await self.emit("error", code="wake", message="Teach me your voice again (Settings > Voice).")
                 return
 
             async def mine(pcm: bytes) -> bool:
+                voice = voice_match.load()  # each time: it may be learned again, or deleted
+                if voice is None:
+                    return False
                 like, enough = await asyncio.to_thread(voice_match.likeness, pcm, 24000, voice)
                 if like < enough:
                     log(f"hands-free: another voice ({like:.2f}, needs {enough:.2f}); left alone")
