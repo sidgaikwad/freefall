@@ -92,6 +92,9 @@ public struct ObservedInput: Equatable, Sendable {
 ///   `moveWindow` seconds, so a bumped trackpad does not stop a task, and,
 ///   when `minTravel` is above 0, only once that motion covers `minTravel`
 ///   points in a straight line (the pointer tolerance, `PointerTolerance`).
+/// - For `allowGrace` seconds after the user allowed a step, plain motion does
+///   not count: the hand that clicked Allow is still on the mouse. A click, a
+///   drag, a scroll, a key and Esc count as ever.
 public struct InputArbiter: Sendable {
     public enum Decision: Equatable, Sendable { case ignore, interrupt, killAll }
 
@@ -103,6 +106,9 @@ public struct InputArbiter: Sendable {
     /// Without locations on the events the count alone decides.
     public var minTravel = 0.0
     private var moves: [(time: Double, x: Double?, y: Double?)] = []
+    /// How long motion is ignored after the user allowed a step, seconds.
+    public static let allowGrace = 2.0
+    private var movesCountFrom = -Double.infinity
     public private(set) var lastUserInput: Double?
     /// Modifier state from the last untagged `flagsChanged` event that
     /// carried one; nothing held at start.
@@ -123,6 +129,12 @@ public struct InputArbiter: Sendable {
     /// outside this mask, still interrupts.
     public mutating func ignoreRelease(of modifiers: UInt64) {
         ignoredReleaseMask |= modifiers & lastFlags
+    }
+
+    /// The user allowed a step at `time` (see `allowGrace`).
+    public mutating func allowed(at time: Double) {
+        movesCountFrom = time + Self.allowGrace
+        moves.removeAll()
     }
 
     /// Use the motion rule of `t`. `.standard` is the rule above with its
@@ -159,6 +171,7 @@ public struct InputArbiter: Sendable {
         case .keyDown, .mouseDown, .scroll, .mouseDrag, .flagsChanged:
             return .interrupt
         case .mouseMove:
+            guard e.time >= movesCountFrom else { return .ignore }
             moves = moves.filter { e.time - $0.time <= moveWindow } + [(e.time, e.x, e.y)]
             guard moves.count >= moveThreshold else { return .ignore }
             guard minTravel > 0, let a = moves.first, let ax = a.x, let ay = a.y, let bx = e.x, let by = e.y else {

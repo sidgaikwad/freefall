@@ -51,6 +51,32 @@ import Testing
         session.close()
     }
 
+    /// A yes on the overlay reaches the tap: the hand that clicked Allow may
+    /// move the mouse away. A no does not, and a click still takes over.
+    @MainActor @Test func onlyAYesLetsTheMouseMoveAway() {
+        for allowed in [true, false] {
+            var cfg = SessionConfig()
+            cfg.brainURL = URL(string: "ws://127.0.0.1:9/v1/session")!
+            cfg.mode = .drive
+            cfg.driveConsent = true
+            cfg.captureEnabled = false
+            let overlay = OverlayController()  // never shown: no window, no timer
+            let session = ClientSession(config: cfg, overlay: overlay)
+            session.makeTap = { Self.tap($0, enabled: true) }
+            session.requestPostAccess = { true }
+            session.start()
+            session.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string("Working")]))
+            overlay.model.onConfirm?("c1", allowed)
+            let now = session.clock.now()
+            func moves() -> [InputArbiter.Decision] {
+                (0..<5).map { session.tap!.handle(.init(kind: .mouseMove, time: now + 0.5 + Double($0) * 0.01, x: Double($0) * 30, y: 0)) }
+            }
+            #expect(moves().contains(.interrupt) == !allowed)
+            #expect(session.tap!.handle(.init(kind: .mouseDown, time: now + 0.6)) == .interrupt)
+            session.close()
+        }
+    }
+
     /// Background never asks for either (no prompt outside Drive).
     @MainActor @Test func backgroundAsksForNothing() {
         var cfg = SessionConfig()

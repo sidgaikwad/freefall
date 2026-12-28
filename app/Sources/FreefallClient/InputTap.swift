@@ -88,6 +88,9 @@ public final class UserInputTap {
 
     public func resetKillSwitch() { arbiter.killSwitch.reset() }
 
+    /// The user allowed a step: moving the mouse away is not a takeover.
+    public func userAllowed() { arbiter.allowed(at: clock.now()) }
+
     public func ignoreModifierRelease(of modifiers: UInt64) {
         arbiter.ignoreRelease(of: modifiers)
     }

@@ -112,6 +112,34 @@ import Testing
         }
     }
 
+    /// The task stopped 0.9 s after a click on Allow, because the same hand
+    /// then moved the mouse away.
+    @Test func movingTheMouseAwayAfterAllowIsNoTakeover() {
+        for t in PointerTolerance.allCases {
+            var a = arbiter(t)
+            a.allowed(at: 10)
+            #expect(drift(&a, events: 40, span: 1.9, travel: 900, start: 10.05) == .ignore)
+            // Motion from the grace does not add up with what comes after it.
+            #expect(a.observe(.init(kind: .mouseMove, time: 12.01, x: 1500, y: 300), agentBusy: true) == .ignore)
+            #expect(drift(&a, events: 5, span: 0.1, travel: 300, start: 12.5) == .interrupt)
+        }
+    }
+
+    @Test func everythingElseStillStopsRightAfterAllow() {
+        for kind in [ObservedInput.Kind.mouseDown, .mouseDrag, .scroll, .keyDown] {
+            var a = arbiter(.standard)
+            a.allowed(at: 10)
+            #expect(a.observe(.init(kind: kind, keyCode: kind == .keyDown ? 0 : nil, time: 10.1), agentBusy: true) == .interrupt, "\(kind)")
+        }
+        var a = arbiter(.standard)
+        a.allowed(at: 10)
+        #expect(a.observe(.init(kind: .flagsChanged, time: 10.1, flags: 1 << 20), agentBusy: true) == .interrupt)
+        let esc = Keys.escapeKeyCode
+        a.allowed(at: 11)
+        #expect(a.observe(.init(kind: .keyDown, keyCode: esc, time: 11.1), agentBusy: true) == .interrupt)
+        #expect(a.observe(.init(kind: .keyDown, keyCode: esc, time: 11.4), agentBusy: true) == .killAll)
+    }
+
     @Test func backgroundKeepsStandard() {
         for t in PointerTolerance.allCases {
             #expect(t.effective(for: .background) == .standard)
