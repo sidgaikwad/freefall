@@ -72,6 +72,9 @@ pub struct SessionCreate {
     pub owner_nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_proof: Option<String>,
+    /// The user said Always to messages into Claude Code (macOS app only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_send_allowed: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
