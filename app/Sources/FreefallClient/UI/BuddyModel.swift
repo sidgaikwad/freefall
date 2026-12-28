@@ -246,6 +246,7 @@ public final class BuddyModel: ObservableObject {
         if s != .waiting, let c = confirm {
             // Never drop a pending confirmation silently: the brain is blocked
             // on the reply. Leaving the waiting state answers no.
+            onLog?("confirmation \(id: c.id) closed as no: the overlay went to \(public: "\(s)")")
             confirm = nil
             cancelPreview()  // the previewed line will not run
             onConfirm?(c.id, false)
@@ -346,6 +347,8 @@ public final class BuddyModel: ObservableObject {
                 return
             }
             onLog?("confirmation \(id: c.id) approved (\(public: source.rawValue))")
+        } else {
+            onLog?("confirmation \(id: c.id) declined (\(public: c.remaining(at: clock()) <= 0 ? "no answer in time" : source.rawValue))")
         }
         confirm = nil
         if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run

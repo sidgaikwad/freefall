@@ -74,10 +74,21 @@ import FreefallCore
             #expect(b.log == ["confirmation c1 approved (\(words))"])
             #expect(b.answers.count == 1 && b.answers[0].1)
         }
-        // A cancel is not an approval: nothing to log.
-        let (m, b) = model()
+    }
+
+    /// A task that stops at a question: the log says what answered it no.
+    @Test func everyNoIsLoggedWithWhatSaidIt() {
+        var (m, b) = model()
+        m.answerConfirm(false, source: .click)
+        #expect(b.log == ["confirmation c1 declined (click)"])
+        (m, b) = model()
+        b.t = 1000
         m.answerConfirm(false)
-        #expect(b.log.isEmpty)
+        #expect(b.log == ["confirmation c1 declined (no answer in time)"])
+        (m, b) = model()
+        m.set(state: .listening)
+        #expect(b.log == ["confirmation c1 closed as no: the overlay went to listening"])
+        #expect(b.answers.count == 1 && b.answers[0] == ("c1", false))
     }
 
     // MARK: The pointer rests on the pill before a click counts

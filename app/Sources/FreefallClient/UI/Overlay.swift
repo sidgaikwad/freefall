@@ -323,7 +323,7 @@ struct ConfirmSlot: View {
             ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total,
                         hovering: c.hoverStart != nil, armed: c.armed(at: time), onBar: onBar,
                         onApprove: { model.answerConfirm(true, source: $0) },
-                        onCancel: { model.answerConfirm(false) })
+                        onCancel: { model.answerConfirm(false, source: .click) })
                 // Every move, so a move Freefall posts restarts the rest Now needs.
                 .onContinuousHover { phase in
                     if case .active = phase { model.hoverConfirm(true) } else { model.hoverConfirm(false) }
