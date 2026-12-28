@@ -24,7 +24,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["audio.wake", "ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream", "drive.ask", "target.switch", "activity.log", "confirm.remember", "say.spoken"],
+  "x-capabilities": ["audio.wake", "voice.match", "ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines", "say.stream", "drive.ask", "target.switch", "activity.log", "confirm.remember", "say.spoken"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "file_window_unreachable", "covered_by_window", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused", "secure_field"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -72,12 +72,12 @@
       "additionalProperties": false,
       "properties": {
         "type": {"enum": [
-          "session.create", "input.text.append", "input.audio.end", "input.audio.wake", "computer.command.results", "computer.input.nack",
+          "session.create", "input.text.append", "input.audio.end", "input.audio.wake", "voice.learn", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "drive.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "drive.request", "drive.answered", "drive.task", "ink.draw", "say", "say.partial", "task.updated", "clock.report", "model.call", "error",
-          "live.state", "live.transcript", "live.activity", "ax.query", "wake.heard"
+          "live.state", "live.transcript", "live.activity", "ax.query", "wake.heard", "voice.learning"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -89,6 +89,8 @@
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.wake"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AudioWake"}}}},
+        {"if": {"properties": {"type": {"const": "voice.learn"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/VoiceLearn"}}}},
+        {"if": {"properties": {"type": {"const": "voice.learning"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/VoiceLearning"}}}},
         {"if": {"properties": {"type": {"const": "wake.heard"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/WakeHeard"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
@@ -396,9 +398,25 @@
 
     "AudioWake": {
       "x-events": ["input.audio.wake"], "x-direction": "client-to-brain",
-      "description": "Hands-free on or off, only when session.created.wake is true. While on, the client streams the open microphone as media kind 4 and a sentence that starts with \"Friday\" is a request; anything else is dropped. Off drops what was not a request yet.",
+      "description": "Hands-free on or off, only when session.created.wake is true. While on, the client streams the open microphone as media kind 4 and a sentence that starts with \"Friday\" is a request; anything else is dropped. Off drops what was not a request yet. only_me: sentences in another voice than the learned one are dropped too, except a plain stop; error wake when no voice is known.",
       "type": "object", "additionalProperties": false, "required": ["on"],
-      "properties": {"on": {"type": "boolean"}}, "examples": [{"on": true}, {"on": false}]
+      "properties": {"on": {"type": "boolean"}, "only_me": {"type": "boolean"}}, "examples": [{"on": true}, {"on": true, "only_me": true}, {"on": false}]
+    },
+    "VoiceLearn": {
+      "x-events": ["voice.learn"], "x-direction": "client-to-brain",
+      "description": "Only when session.created has voice_known. start: the user reads the lines voice.learning shows, and the client streams the open microphone as media kind 4. stop: leave it. forget: delete the learned voice.",
+      "type": "object", "additionalProperties": false, "required": ["action"],
+      "properties": {"action": {"enum": ["start", "stop", "forget"]}}, "examples": [{"action": "start"}, {"action": "forget"}]
+    },
+    "VoiceLearning": {
+      "x-events": ["voice.learning"], "x-direction": "brain-to-client", "x-swift": "VoiceLearning",
+      "description": "read: show text, line n of of; again says why the last reading did not count. done: the voice is known now. failed: it stopped, again says why. forgotten: no voice is known now.",
+      "type": "object", "additionalProperties": false, "required": ["state"],
+      "properties": {
+        "state": {"enum": ["read", "done", "failed", "forgotten"]}, "text": {"type": "string"},
+        "n": {"type": "integer", "minimum": 1}, "of": {"type": "integer", "minimum": 1}, "again": {"type": "string"}
+      },
+      "examples": [{"state": "read", "text": "Remind me to call my friend at half past six.", "n": 4, "of": 5, "again": "Too quiet. Come closer to the microphone."}, {"state": "done"}]
     },
     "WakeHeard": {
       "x-events": ["wake.heard"], "x-direction": "brain-to-client", "x-swift": "WakeHeard",
@@ -418,6 +436,7 @@
         "missing_key_env": {"type": "string", "description": "Windows and Linux clients: the planner lacks a key (shown before consent and the first frame). Environment variable name only."},
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
         "wake": {"type": "boolean", "description": "Only to a client whose capabilities include audio.wake, and only when speech-to-text runs on this computer: the brain accepts input.audio.wake. Absent otherwise."},
+        "voice_known": {"type": "boolean", "description": "Only to the app that started this brain, when its capabilities include voice.match, speech-to-text runs on this computer and the voice model is on it: whether the user's voice was learned (voice.learn). Absent otherwise."},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "drive_ask": {"type": "boolean", "description": "Only to a client whose capabilities include drive.ask: in Background the brain may send drive.request when a step needs Drive. Absent from older brains."},
         "target_switch": {"type": "boolean", "description": "Only to a client whose capabilities include target.switch: in Background with a target app on screen capture, an open of another app may move the target (observed.retargeted). Absent from older brains."},

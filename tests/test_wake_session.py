@@ -5,6 +5,9 @@ import array
 import asyncio
 import itertools
 
+import pytest
+
+from freefall.audio import voice_match
 from freefall.providers.fake import FakeProvider
 from test_server import HEADER, ack, client, frame, send, until
 
@@ -304,3 +307,125 @@ def test_only_a_request_said_hands_free_opens_it(monkeypatch):
         assert not s.wake.replying, "another program's"
 
     cutting_in(monkeypatch, steps)
+
+
+# Hands-free for one voice (audio/voice_match.py), over the wire.
+
+
+class Voices:
+    """Whose voice it is: the level of the sound."""
+
+    def __init__(self, monkeypatch, known=True, model=True):
+        self.known, self.model, self.compared = known, model, 0
+        monkeypatch.setattr(voice_match, "available", lambda: self.model)
+        monkeypatch.setattr(voice_match, "load", lambda: "me" if self.known else None)
+        monkeypatch.setattr(voice_match, "forget", self.forget)
+        monkeypatch.setattr(voice_match, "likeness", self.likeness)
+
+    def forget(self):
+        self.known = False
+
+    def likeness(self, pcm, rate, voice):
+        assert voice == "me"
+        self.compared += 1
+        return (0.9 if max(array.array("h", pcm)) == 6000 else 0.1), 0.4
+
+
+APP = {"capabilities": ["audio.wake", "voice.match"]}
+
+
+def test_only_the_learned_voice_starts_a_task(monkeypatch):
+    local(monkeypatch)
+    Voices(monkeypatch)
+
+    async def run():
+        async with client(**APP) as (ws, s):
+            await send(ws, "input.audio.wake", on=True, only_me=True)
+            await ws.send(HEADER.pack(4, 0, 1) + tone(1.0, 5000) + tone(1.5, 2))
+            await asyncio.sleep(0.3)
+            assert s.wake is not None and s.transcription is None and not s.tasks.list(), "somebody else"
+            await ws.send(HEADER.pack(4, 0, 2) + tone(1.0) + tone(1.5, 2))
+            await until(ws, "task.updated", title="show me a dry run")
+
+    asyncio.run(run())
+
+
+def test_without_the_switch_everybody_is_heard_as_before(monkeypatch):
+    local(monkeypatch)
+    v = Voices(monkeypatch)
+
+    async def run():
+        async with client(**APP) as (ws, s):
+            await send(ws, "input.audio.wake", on=True)
+            await ws.send(HEADER.pack(4, 0, 1) + tone(1.0, 5000) + tone(1.5, 2))
+            await until(ws, "task.updated", title="show me a dry run")
+            assert v.compared == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("missing", ["known", "model"])
+def test_one_voice_without_a_voice_answers_nobody(monkeypatch, missing):
+    """The file or the model is gone: not everybody then, but nobody."""
+    local(monkeypatch)
+    setattr(Voices(monkeypatch), missing, False)
+
+    async def run():
+        async with client(**APP) as (ws, s):
+            await send(ws, "input.audio.wake", on=True, only_me=True)
+            assert (await until(ws, "error"))["code"] == "wake"
+            assert s.wake is None
+
+    asyncio.run(run())
+
+
+def test_the_talk_keys_ask_nobody_who_they_are(monkeypatch):
+    local(monkeypatch)
+    v = Voices(monkeypatch)
+    monkeypatch.setattr(Said, "text", "show me a dry run")
+
+    async def run():
+        async with client(**APP) as (ws, s):
+            await send(ws, "input.audio.wake", on=True, only_me=True)
+            await ws.send(HEADER.pack(2, 0, 1) + tone(1.0, 5000))
+            await send(ws, "input.audio.end")
+            await until(ws, "task.updated", title="show me a dry run")
+            assert v.compared == 0
+
+    asyncio.run(run())
+
+
+def test_the_app_learns_a_voice_or_leaves_it(monkeypatch):
+    local(monkeypatch)
+    v = Voices(monkeypatch)
+
+    async def run():
+        async with client(**APP) as (ws, s):
+            await send(ws, "input.audio.wake", on=True)
+            await send(ws, "voice.learn", action="start")
+            line = await until(ws, "voice.learning", state="read")
+            assert (line["text"], line["n"], line["of"]) == (voice_match.SENTENCES[0], 1, 5)
+            # "Friday, show me a dry run" is not the line, and not a request now.
+            hum = array.array("h", ([6000] * 40 + [-6000] * 40) * int(RATE * 1.5 / 80)).tobytes()
+            await ws.send(HEADER.pack(4, 0, 1) + hum + tone(1.5, 2))
+            assert "again" in await until(ws, "voice.learning", state="read")
+            assert not s.tasks.list() and s.transcription is None
+            await send(ws, "voice.learn", action="stop")
+            await ws.send(HEADER.pack(4, 0, 2) + tone(1.0) + tone(1.5, 2))
+            await until(ws, "task.updated", title="show me a dry run")
+            assert s.learner is None and v.known
+
+    asyncio.run(run())
+
+
+def test_the_app_deletes_a_voice(monkeypatch):
+    local(monkeypatch)
+    v = Voices(monkeypatch)
+
+    async def run():
+        async with client(**APP) as (ws, s):
+            await send(ws, "voice.learn", action="forget")
+            await until(ws, "voice.learning", state="forgotten")
+            assert not v.known
+
+    asyncio.run(run())

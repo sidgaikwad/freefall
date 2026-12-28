@@ -369,6 +369,16 @@ pub struct RoutinesSet {
 #[serde(deny_unknown_fields)]
 pub struct AudioWake {
     pub on: bool,
+    /// Only the learned voice is answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_me: Option<bool>,
+}
+
+/// Learn the user's voice, leave that, or delete it (`voice.learn`).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceLearn {
+    pub action: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -411,6 +421,7 @@ pub enum ClientEvent {
     InputTextAppend(InputTextAppend),
     InputAudioEnd,
     InputAudioWake(AudioWake),
+    VoiceLearn(VoiceLearn),
     CommandResults(CommandResults),
     InputNack(InputNack),
     TaskActivate(TaskAction),
@@ -451,6 +462,7 @@ impl ClientEvent {
             ev::INPUT_TEXT_APPEND => ClientEvent::InputTextAppend(d(kind, data)?),
             ev::INPUT_AUDIO_END => d::<Empty>(kind, data).map(|_| ClientEvent::InputAudioEnd)?,
             ev::INPUT_AUDIO_WAKE => ClientEvent::InputAudioWake(d(kind, data)?),
+            ev::VOICE_LEARN => ClientEvent::VoiceLearn(d(kind, data)?),
             ev::COMMAND_RESULTS => ClientEvent::CommandResults(d(kind, data)?),
             ev::INPUT_NACK => ClientEvent::InputNack(d(kind, data)?),
             ev::TASK_ACTIVATE => ClientEvent::TaskActivate(d(kind, data)?),
@@ -480,6 +492,7 @@ impl ClientEvent {
             ClientEvent::InputTextAppend(_) => ev::INPUT_TEXT_APPEND,
             ClientEvent::InputAudioEnd => ev::INPUT_AUDIO_END,
             ClientEvent::InputAudioWake(_) => ev::INPUT_AUDIO_WAKE,
+            ClientEvent::VoiceLearn(_) => ev::VOICE_LEARN,
             ClientEvent::CommandResults(_) => ev::COMMAND_RESULTS,
             ClientEvent::InputNack(_) => ev::INPUT_NACK,
             ClientEvent::TaskActivate(_) => ev::TASK_ACTIVATE,

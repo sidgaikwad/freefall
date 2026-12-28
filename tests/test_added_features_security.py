@@ -14,6 +14,7 @@ from test_drive_ask import SHORTCUT, ack, consent, planner, started
 from test_server import HEADER, client, frame, send
 from test_wake_session import Said, local, tone
 
+from freefall.audio import voice_match
 from freefall.commands import quote
 
 TELL = "open a new claude session and tell it to summarize these"
@@ -77,7 +78,81 @@ def test_a_voice_in_the_room_can_only_refuse_it(monkeypatch, said, given, reply)
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("said", ["Friday, open my bank", "Friday", "No, that's wrong, open the second one"])
+def test_with_only_my_voice_a_stranger_gets_nothing_done(monkeypatch, said):
+    """Named, waiting for more, or cutting in on the task that runs."""
+    local(monkeypatch)
+    monkeypatch.setattr(Said, "text", said)
+    monkeypatch.setattr(voice_match, "available", lambda: True)
+    monkeypatch.setattr(voice_match, "load", lambda: "me")
+    monkeypatch.setattr(voice_match, "likeness", lambda pcm, rate, voice: (0.1, 0.38))
+
+    async def run():
+        async with client(capabilities=["audio.wake", "voice.match"]) as (ws, s):
+            cut = []
+            monkeypatch.setattr(s, "planning_busy", lambda: True)
+            monkeypatch.setattr(s, "stop", lambda *a, **k: cut.append(1))
+            await send(ws, "input.audio.wake", on=True, only_me=True)
+            await ws.send(HEADER.pack(4, 0, 1) + tone(2.0) + tone(1.5, 2))
+            await asyncio.sleep(0.4)
+            assert not cut and s.transcription is None and not s.tasks.list()
+            assert s.wake is not None and not s.wake.listening
+
+    asyncio.run(run())
+
+
 # ------------------------------------------------- another program on this computer
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "forget"])
+@pytest.mark.parametrize("who", [{"owner_token": None}, {"capabilities": ["audio.wake"]}])
+def test_only_the_app_can_teach_or_delete_the_voice(monkeypatch, action, who):
+    """Another program would teach Freefall a voice of its own, or delete the
+    user's. A client that did not start this brain is refused."""
+    local(monkeypatch)
+    monkeypatch.setattr(voice_match, "available", lambda: True)
+    monkeypatch.setattr(voice_match, "load", lambda: "me")
+    done = []
+    monkeypatch.setattr(voice_match, "forget", lambda: done.append("forgot"))
+    monkeypatch.setattr(voice_match, "save", lambda p: done.append("saved"))
+
+    async def run():
+        async with client(**{"capabilities": ["audio.wake", "voice.match"], **who}) as (ws, s):
+            await send(ws, "voice.learn", action=action)
+            await asyncio.sleep(0.1)
+            assert s.learner is None and not done
+
+    asyncio.run(run())
+
+
+def test_the_voice_never_leaves_in_a_message_or_the_log(monkeypatch, capsys, tmp_path):
+    """What is kept of it goes to a file only this user can read, and the app
+    is told only that a voice is known."""
+    local(monkeypatch)
+    monkeypatch.setattr(voice_match, "available", lambda: True)
+    monkeypatch.setattr(voice_match, "path", lambda: tmp_path / "voice.json")
+    voice_match.save(voice_match.Voiceprint((0.6, 0.8) + (0.0,) * 510))
+    sent = []
+
+    async def run():
+        async with client(capabilities=["audio.wake", "voice.match"]) as (ws, s):
+            emit = s.emit
+
+            async def note(kind, **data):
+                sent.append(repr((kind, data)))
+                await emit(kind, **data)
+
+            monkeypatch.setattr(s, "emit", note)
+            monkeypatch.setattr(voice_match, "likeness", lambda pcm, rate, voice: (0.1, 0.38))
+            await send(ws, "input.audio.wake", on=True, only_me=True)
+            await ws.send(HEADER.pack(4, 0, 1) + tone(1.0) + tone(1.5, 2))
+            await asyncio.sleep(0.3)
+
+    asyncio.run(run())
+    out = capsys.readouterr()
+    text = "".join(sent) + out.out + out.err
+    assert "another voice" in text, "why nothing happened is in the log"
+    assert "0.8" not in text and Said.text not in text
 
 
 def code_task(monkeypatch, begin, message="Summarize these"):

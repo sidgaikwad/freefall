@@ -22,6 +22,7 @@ pub mod ev {
     pub const INPUT_AUDIO_END: &str = "input.audio.end";
     /// Hands-free: the open microphone, on or off. This client never sends it.
     pub const INPUT_AUDIO_WAKE: &str = "input.audio.wake";
+    pub const VOICE_LEARN: &str = "voice.learn";
     pub const COMMAND_RESULTS: &str = "computer.command.results";
     pub const INPUT_NACK: &str = "computer.input.nack";
     pub const TASK_ACTIVATE: &str = "task.activate";
@@ -73,13 +74,15 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
     /// Hands-free, only to a client that turned it on. This client ignores it.
     pub const WAKE_HEARD: &str = "wake.heard";
+    pub const VOICE_LEARNING: &str = "voice.learning";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 21] = [
+pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
     ev::INPUT_AUDIO_WAKE,
+    ev::VOICE_LEARN,
     ev::COMMAND_RESULTS,
     ev::INPUT_NACK,
     ev::TASK_ACTIVATE,
@@ -98,7 +101,7 @@ pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 21] = [
+pub const BRAIN_TO_CLIENT: [&str; 22] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -120,6 +123,7 @@ pub const BRAIN_TO_CLIENT: [&str; 21] = [
     ev::LIVE_ACTIVITY,
     ev::AX_QUERY,
     ev::WAKE_HEARD,
+    ev::VOICE_LEARNING,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.

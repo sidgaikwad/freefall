@@ -17,6 +17,7 @@ from pathlib import Path
 from .. import __version__, draw, instant, vitals
 from ..app_notes import AppNotes
 from ..audio import local_speech
+from ..audio import voice_match
 from ..audio.local_speech import LocalSpeechError, is_local, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..audio.wake import WakeListener
@@ -448,6 +449,7 @@ class Session:
         self.pending = {}
         self.audio = bytearray()
         self.wake = None  # hands-free: the open microphone (set_wake)
+        self.learner = None  # the user reads lines to it instead (learn_voice)
         # What a sentence without the name may be about: how the last task
         # ended ("stopped" by the user's words, or "done"), the user's words
         # for it so far, and when (cut, plan).
@@ -771,6 +773,7 @@ class Session:
             # Hands-free needs speech-to-text on this computer: an open
             # microphone never streams to a company.
             **({"wake": True} if "audio.wake" in self.capabilities and voice_stays_local(self.cfg) else {}),
+            **({"voice_known": voice_match.load() is not None} if self.knows_voices() else {}),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"drive_ask": True} if "drive.ask" in self.capabilities else {}),
             **({"target_switch": True} if "target.switch" in self.capabilities else {}),
@@ -856,7 +859,9 @@ class Session:
         if kind == 4:  # hands-free: dropped while it is off or Live listens
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
-            if self.wake is not None and self.live is None:
+            if self.learner is not None:  # Settings > Voice: these lines are read out, not asked
+                self.learner.feed(payload)
+            elif self.wake is not None and self.live is None:
                 self.wake.feed(payload)
             return
         if kind == 2 and self.live is not None:
@@ -948,10 +953,47 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def set_wake(self, on: bool) -> None:
+    def knows_voices(self) -> bool:
+        """Hands-free can answer one voice only: the model is on this computer,
+        and the client is the app that started this brain."""
+        return (
+            self.owner
+            and "voice.match" in self.capabilities
+            and voice_stays_local(self.cfg)
+            and voice_match.available()
+        )
+
+    async def learn_voice(self, action: str) -> None:
+        """Settings > Voice: the user reads a few lines to the open microphone
+        (media kind 4), and what their voice is like is kept on this computer."""
+        if self.learner is not None:
+            self.learner.close()
+            self.learner = None
+        if action == "forget":
+            voice_match.forget()
+            await self.emit("voice.learning", state="forgotten")
+        if action != "start":
+            return
+
+        async def transcribe(pcm: bytes) -> str:
+            return await self.speech().transcribe(pcm, 24000)
+
+        async def show(state: str, *, error: Exception | None = None, **data) -> None:
+            if state != "read":
+                self.learner = None
+            if error is not None:
+                log(f"learning the voice stopped: {describe_error(error)}")
+                data["again"] = "It did not work. Try again."
+            await self.emit("voice.learning", state=state, **data)
+
+        self.learner = voice_match.Learner(transcribe, show)
+        await self.learner.start()
+
+    async def set_wake(self, on: bool, only_me: bool = False) -> None:
         """Hands-free on or off. While on, the client streams the open
         microphone (media kind 4); only sentences said to Freefall become
-        requests (audio/wake.py), as if said with the talk keys held."""
+        requests (audio/wake.py), as if said with the talk keys held.
+        `only_me`: and only in the voice that was learned (learn_voice)."""
         if self.wake is not None:
             self.wake.close()
             self.wake = None
@@ -960,6 +1002,21 @@ class Session:
         if not voice_stays_local(self.cfg):
             await self.emit("error", code="wake", message="Hands-free needs a speech model on this Mac.")
             return
+        check = None
+        if only_me:
+            # Asked to answer one voice and unable to: nobody is answered.
+            voice = voice_match.load() if self.knows_voices() else None
+            if voice is None:
+                await self.emit("error", code="wake", message="Teach me your voice again (Settings > Voice).")
+                return
+
+            async def mine(pcm: bytes) -> bool:
+                like, enough = await asyncio.to_thread(voice_match.likeness, pcm, 24000, voice)
+                if like < enough:
+                    log(f"hands-free: another voice ({like:.2f}, needs {enough:.2f}); left alone")
+                return like >= enough
+
+            check = mine
 
         async def transcribe(pcm: bytes) -> str:
             return await self.speech().transcribe(pcm, 24000)
@@ -982,7 +1039,7 @@ class Session:
             log(f"hands-free stopped: {self.last_error}")
             await self.emit("error", code="wake", message="Hands-free stopped: speech model not ready.")
 
-        self.wake = WakeListener(transcribe, say, request, failed, turn=self.cut_turn, cut=self.cut)
+        self.wake = WakeListener(transcribe, say, request, failed, turn=self.cut_turn, cut=self.cut, mine=check)
 
     def cut_turn(self) -> str:
         """What the user's next sentence may be about without the name
@@ -1267,10 +1324,15 @@ class Session:
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
             case "input.audio.wake":
-                on = d.get("on")
-                if not isinstance(on, bool) or "audio.wake" not in self.capabilities:
+                on, only_me = d.get("on"), d.get("only_me", False)
+                if not isinstance(on, bool) or not isinstance(only_me, bool) or "audio.wake" not in self.capabilities:
                     raise ValueError("invalid hands-free request")
-                await self.set_wake(on)
+                await self.set_wake(on, only_me)
+            case "voice.learn":
+                action = d.get("action")
+                if action not in ("start", "stop", "forget") or not self.knows_voices():
+                    raise ValueError("invalid voice request")
+                await self.learn_voice(action)
             case "input.audio.end":
                 if self.audio_overflow:
                     self.audio_overflow = False
@@ -3095,6 +3157,9 @@ class Session:
         if self.wake is not None:
             self.wake.close()
             self.wake = None
+        if self.learner is not None:
+            self.learner.close()
+            self.learner = None
         for future in list(self.pending.values()):
             if not future.done():
                 future.set_result(None)

@@ -8,6 +8,8 @@ public enum EventType {
     public static let inputAudioEnd = "input.audio.end"
     /// Hands-free on or off (only when session.created.wake is true).
     public static let inputAudioWake = "input.audio.wake"
+    /// Teach the brain the user's voice, or delete it (`VoiceLearning`).
+    public static let voiceLearn = "voice.learn"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"
     public static let taskActivate = "task.activate"
@@ -36,6 +38,8 @@ public enum EventType {
     public static let axQuery = "ax.query"
     /// Hands-free heard its name, a request, or nothing more (`WakeHeard`).
     public static let wakeHeard = "wake.heard"
+    /// The line to read out while the voice is learned (`VoiceLearning`).
+    public static let voiceLearning = "voice.learning"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"
     public static let commands = "computer.commands"
@@ -557,6 +561,9 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// The brain takes the open microphone (capability audio.wake). Absent
     /// unless speech-to-text runs on this Mac.
     public var wake: Bool? = nil
+    /// Hands-free can answer one voice only, and whether it was learned
+    /// (capability voice.match). Absent without the voice model.
+    public var voice_known: Bool? = nil
     /// The brain may send drive.request (the client sent capability drive.ask).
     public var drive_ask: Bool? = nil
     /// The brain follows observed.retargeted (capability target.switch).
@@ -571,6 +578,25 @@ public struct WakeHeard: Codable, Equatable, Sendable {
 
     public var state: String
     public var text: String?
+}
+
+/// Learning the user's voice: "read" (`text` is line `n` of `of`; `again` says
+/// why the last reading did not count), "done", "failed" or "forgotten".
+public struct VoiceLearning: Codable, Equatable, Sendable {
+    public static let read = "read"
+    public static let done = "done"
+    public static let failed = "failed"
+    public static let forgotten = "forgotten"
+
+    public var state: String
+    public var text: String? = nil
+    public var n: Int? = nil
+    public var of: Int? = nil
+    public var again: String? = nil
+
+    public init(state: String, text: String? = nil, n: Int? = nil, of: Int? = nil, again: String? = nil) {
+        (self.state, self.text, self.n, self.of, self.again) = (state, text, n, of, again)
+    }
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
@@ -877,7 +903,8 @@ public enum Freefall {
     /// 1.5 s after a line that may move it ends. The brain waits for that
     /// report before it decides whether a Return needs a question.
     /// `audio.wake`: hands-free, the open microphone (`inputAudioWake`).
-    public static let capabilities = ["audio.wake", "ax.query", "ax.elements", "live", "focus.bundle", "focus.settled"] + (voiceOutput ? ["voice.out"] : [])
+    /// `voice.match`: hands-free for one voice (`voiceLearn`).
+    public static let capabilities = ["audio.wake", "voice.match", "ax.query", "ax.elements", "live", "focus.bundle", "focus.settled"] + (voiceOutput ? ["voice.out"] : [])
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }
