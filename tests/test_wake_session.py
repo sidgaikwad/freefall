@@ -80,11 +80,12 @@ class Planner(FakeProvider):
         super().__init__()
         self.told = []
         self.finish = False
+        self.reply = 'done "ok"'
 
     async def stream(self, messages, *a, **kw):
         self.told.append("\n".join(str(m.content) for m in messages))
         if self.finish:
-            yield 'done "ok"'
+            yield self.reply
         else:
             await asyncio.sleep(60)
 
@@ -208,5 +209,98 @@ def test_a_follow_up_sees_the_list_the_task_before_it_answered_with(monkeypatch)
         assert "last/one" in await told(planner, 1)
         s.remember(t, "done")
         assert len(s._history[0][3]) == 400, "only the newest stays long"
+
+    cutting_in(monkeypatch, steps)
+
+
+QUIET = tone(1.5, 2)
+SILENCE = bytes(len(QUIET))  # what the app sends while Freefall talks
+
+
+async def said(ws, text, monkeypatch, seq=itertools.count(100)):
+    monkeypatch.setattr(Said, "text", text)
+    await ws.send(HEADER.pack(4, 0, next(seq)) + tone(1.0) + QUIET)
+
+
+async def ended(ws, s):
+    await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+    await asyncio.wait_for(s.job, 5)
+
+
+async def answered(ws, s, planner, monkeypatch, text, reply='done "I am fine."'):
+    """`text` is said, and the planner ends it with `reply`."""
+    planner.finish, planner.reply = True, reply
+    n = len(planner.told)
+    await said(ws, text, monkeypatch)
+    now = await told(planner, n + 1)
+    await ended(ws, s)
+    await ws.send(HEADER.pack(4, 0, 1) + SILENCE)
+    await asyncio.sleep(0.05)
+    return now
+
+
+def test_after_an_answer_the_talk_goes_on_without_the_name(monkeypatch):
+    async def steps(ws, s, planner):
+        first = await answered(ws, s, planner, monkeypatch, "Friday, how are you")
+        assert "without calling you" not in first
+        second = await answered(ws, s, planner, monkeypatch, "What is the weather like in Pune")
+        assert "Task: What is the weather like in Pune" in second and "without calling you" in second
+        third = await answered(ws, s, planner, monkeypatch, "And tomorrow")
+        assert "Task: And tomorrow" in third
+        assert [t.id in s.user_tasks for t in s.tasks.list()] == [True] * 3
+
+    cutting_in(monkeypatch, steps)
+
+
+def test_other_talk_after_an_answer_ends_it_without_a_word(monkeypatch):
+    async def steps(ws, s, planner):
+        await answered(ws, s, planner, monkeypatch, "Friday, how are you")
+        await answered(ws, s, planner, monkeypatch, "Did you lock the door", 'done "Not for me."')
+        t = s.tasks.list()[-1]
+        assert s.tasks.notes(t.id)[-1] == "done", "nothing the app would read out"
+        n = len(planner.told)
+        await said(ws, "Yes I did", monkeypatch)
+        await asyncio.sleep(0.3)
+        assert len(planner.told) == n, "the name is needed again"
+        assert "Task: tell me a joke" in await answered(ws, s, planner, monkeypatch, "Friday, tell me a joke")
+
+    cutting_in(monkeypatch, steps)
+
+
+def test_a_television_cannot_keep_it_going(monkeypatch):
+    monkeypatch.setattr("freefall.server.session.REPLIES_IN_A_ROW", 2)
+
+    async def steps(ws, s, planner):
+        await answered(ws, s, planner, monkeypatch, "Friday, how are you")
+        for line in ("Where were you last night", "At the harbour with him"):
+            await answered(ws, s, planner, monkeypatch, line)
+        n = len(planner.told)
+        await said(ws, "I do not believe you", monkeypatch)
+        await asyncio.sleep(0.3)
+        assert len(planner.told) == n
+
+    cutting_in(monkeypatch, steps)
+
+
+def test_only_a_request_said_hands_free_opens_it(monkeypatch):
+    async def steps(ws, s, planner):
+        planner.finish = True
+        await answered(ws, s, planner, monkeypatch, "Friday, how are you")
+        await send(ws, "input.text.append", text="show me my notes")
+        await told(planner, 2)
+        await ended(ws, s)
+        await ws.send(HEADER.pack(4, 0, 1) + SILENCE + QUIET)
+        await asyncio.sleep(0.1)
+        assert not s.wake.replying, "typed"
+        await answered(ws, s, planner, monkeypatch, "Friday, how are you")
+        await ws.send(HEADER.pack(4, 0, 1) + QUIET)
+        await asyncio.sleep(0.1)
+        assert s.wake.replying
+        await s.wake._finish("")
+        await s.start("a task from another program")
+        await ended(ws, s)
+        await ws.send(HEADER.pack(4, 0, 1) + SILENCE + QUIET)
+        await asyncio.sleep(0.1)
+        assert not s.wake.replying, "another program's"
 
     cutting_in(monkeypatch, steps)

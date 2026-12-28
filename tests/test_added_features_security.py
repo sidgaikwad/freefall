@@ -59,15 +59,16 @@ def test_a_voice_in_the_room_cannot_hand_over_the_mouse_and_keyboard(monkeypatch
     assert drive_asked(monkeypatch, said) is not True
 
 
+@pytest.mark.parametrize("reply", [False, True])
 @pytest.mark.parametrize("said, given", [("nope", False), ("okay", None)])
-def test_a_voice_in_the_room_can_only_refuse_it(monkeypatch, said, given):
+def test_a_voice_in_the_room_can_only_refuse_it(monkeypatch, said, given, reply):
     """The ask stays open after a yes, and the yes starts no task."""
 
     async def run():
         async with client("background", capabilities=["drive.ask"], platform="macos") as (_, s):
             s.drive_open = "ask"
             s.pending["ask"] = asked = asyncio.get_running_loop().create_future()
-            await s.heard(said, room=True)
+            await s.heard(said, room=True, reply=reply)  # reply: without the name, after an answer
             assert (asked.result() if asked.done() else None) is given and not s.tasks.list()
             if given is None:
                 await s.heard(said)  # the same word with the talk keys held

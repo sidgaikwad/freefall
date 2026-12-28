@@ -131,6 +131,16 @@ CUT_IN_HINT = (
     "it is on the screen now. Do what the user says now and go on from there; the rest of the earlier request still "
     "holds unless they said otherwise."
 )
+# A sentence without the name after an answer (WakeListener.answered). The
+# microphone hears the whole room, and only the planner can tell from the words
+# whom they were for. NOT_FOR_ME ends it without a sound and stops listening.
+NOT_FOR_ME = "not for me"
+REPLY_HINT = (
+    "The user said this right after your last answer without calling you, so take it as the next thing they say to "
+    "you. But the microphone hears the whole room: when these words are plainly not for you (people talking to each "
+    f'other, a call, a television), do nothing, say nothing and write only: done "{NOT_FOR_ME}"'
+)
+REPLIES_IN_A_ROW = 10  # then the name is needed once: a television cannot keep a conversation going all night
 # What another program may say about a task it starts (MCP, the control socket).
 # Not start()'s own `hint` (words only the planner sees) or `key` (a task the
 # user asked for).
@@ -443,6 +453,10 @@ class Session:
         # for it so far, and when (cut, plan).
         self.cut_about: tuple[str, list[str], float] | None = None
         self.cut_rest = []  # requests that waited behind the task the user cut in on
+        # Hands-free requests in a row without the name; None: the last one was typed or said with the talk keys.
+        self.replies: int | None = None
+        self.not_for_me = False  # the last of them was other talk
+        self.asked_back = False  # its answer was a question
         self.said_for: dict[int, list[str]] = {}  # task id -> the request and its corrections, in order
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -955,9 +969,11 @@ class Session:
                 self.start_warming()  # a request is coming, as with the talk keys
             await self.emit("wake.heard", state=state, **({"text": text} if text else {}))
 
-        async def request(text: str, cuts: bool) -> None:
+        async def request(text: str, cuts: bool, reply: bool) -> None:
             self.request_pointer = _point(self.state.get("pointer"))
-            self.transcription = asyncio.create_task(self.heard(text, cuts, room=True))
+            self.replies = (self.replies or 0) + 1 if reply else 0
+            self.not_for_me = self.asked_back = False
+            self.transcription = asyncio.create_task(self.heard(text, cuts, room=True, reply=reply))
             await asyncio.wait({self.transcription})
 
         async def failed(exc: Exception) -> None:
@@ -973,7 +989,8 @@ class Session:
         (audio/wake.py, cut_in)."""
         if self.planning_busy():
             return "runs"
-        if self.cut_about is None or self.clock.now() - self.cut_about[2] > CUT_IN_S:
+        replying = self.wake is not None and self.wake.replying  # Freefall's voice may have taken longer than CUT_IN_S
+        if self.cut_about is None or (self.clock.now() - self.cut_about[2] > CUT_IN_S and not replying):
             return ""
         return self.cut_about[0]
 
@@ -995,6 +1012,14 @@ class Session:
         of another program."""
         mine = t is not None and t.id in self.user_tasks
         self.cut_about = (how, self.said_for.get(t.id, [t.title]), self.clock.now()) if mine else None
+
+    def answered(self, t) -> None:
+        """The user asked for `t` hands-free and it ended: they may go on
+        without the name (WakeListener.answered)."""
+        if self.wake is None or self.replies is None or t.id not in self.user_tasks:
+            return
+        if self.replies < REPLIES_IN_A_ROW and not self.not_for_me:
+            self.wake.answered(question=self.asked_back)
 
     async def correct(self, text: str) -> None:
         """ "No, that's wrong, open the second one": the task that runs stops,
@@ -1084,15 +1109,26 @@ class Session:
             except Exception:
                 raise exc from None
 
-    async def heard(self, text: str, cuts: bool = False, room: bool = False) -> None:
+    async def heard(self, text: str, cuts: bool = False, room: bool = False, reply: bool = False) -> None:
         """A transcript the app made on device after this brain could not
         transcribe the recording: the same path as this brain's own (noise
         tags dropped, a stop word stops, anything else is the user's task).
         cuts: hands-free, words about the task that runs or just ended.
-        room: hands-free, anyone near the microphone may have said it."""
-        await self.listen(b"", transcript=text, cuts=cuts, room=room)
+        room: hands-free, anyone near the microphone may have said it.
+        reply: and without the name, after an answer."""
+        await self.listen(b"", transcript=text, cuts=cuts, room=room, reply=reply)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None, cuts: bool = False, room: bool = False):
+    async def listen(
+        self,
+        pcm,
+        early=None,
+        transcript: str | None = None,
+        cuts: bool = False,
+        room: bool = False,
+        reply: bool = False,
+    ):
+        if not room:
+            self.replies = None  # the talk keys
         try:
             failure = None
             text = transcript
@@ -1127,7 +1163,8 @@ class Session:
             if await self.answers_drive(text, "voice", room=room):
                 return  # a yes or no to the open Drive ask, not a new task
             if not self.guard_tripped():
-                await (self.correct(text) if cuts else self.start(text, user=True))  # spoken by the user
+                extra = {"hint": REPLY_HINT} if reply else {}
+                await (self.correct(text) if cuts else self.start(text, user=True, **extra))  # spoken by the user
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -1280,6 +1317,7 @@ class Session:
                 elif not replay and await self.answers_drive(d["text"], "text"):
                     pass  # a yes or no to the open Drive ask, not a new task
                 else:
+                    self.replies = None  # typed
                     self.request_pointer = _point(d.get("pointer"))
                     # Typed by the user, unless it is a History replay: a replayed
                     # title may be model text, so it never becomes a user task.
@@ -1677,6 +1715,8 @@ class Session:
         ):
             return await self.queue_next(text, mode, provider, decider, user)
         self.idle()
+        if self.wake is not None:
+            self.wake.forget_answer()
         if not text.strip():
             raise ValueError("empty task")
         if key is None and (listed := queue.split(text)) is not None:
@@ -2095,7 +2135,11 @@ class Session:
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
-                self.tasks.note(result.summary or result.status, t.id)
+                # Other talk in the room: nothing to say about it.
+                self.not_for_me = bool(self.replies) and result.summary.strip(" .!").lower() == NOT_FOR_ME
+                last = " ".join([*b.said[-1:], result.summary]).rstrip(" .")
+                self.asked_back = result.status == "asked" or last.endswith("?")
+                self.tasks.note("done" if self.not_for_me else result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
                 if getattr(b, "recording", None) is not None:
@@ -2130,6 +2174,7 @@ class Session:
         self.tasks.done(t.id)
         self.current = None
         self.note_said("done", t)
+        self.answered(t)
         await self.publish_tasks(t.id, candidate)
         await self.label("Listening")
 
@@ -2710,6 +2755,7 @@ class Session:
         self.tasks.done(t.id)
         self.current = None
         self.note_said("done", t)
+        self.answered(t)
         await self.publish_tasks()
         await self.label("Listening")
 

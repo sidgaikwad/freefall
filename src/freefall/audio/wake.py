@@ -4,6 +4,8 @@
                   a request
   cut_in(text)    what a sentence says about the task that runs or just ended;
                   these need no name ("no, that's wrong, open the second one")
+  answered()      Freefall just answered: for REPLY_S the next sentence is for
+                  it, whatever its words and without its name
   WakeListener    cuts the open microphone's sound into sentences, has the
                   speech model on this computer write them down, and passes on
                   what was said to Freefall. Everything else is dropped here.
@@ -77,6 +79,12 @@ _WRONG = re.compile(
     r"|you're doing (?:it|that|this) wrong)(?= |$)"
 )
 _THE_ONE = re.compile(r"(?:the|that|this) (?:\w+ )?ones?(?= |$)")
+# All there is to say after an answer: the talk is over.
+_THANKS = frozenset(
+    "thanks thank you very much friday ok okay cool nice great good perfect awesome alright all right got it bye "
+    "goodbye fine sure".split()
+)
+_YES = frozenset("yes yeah ya yep yup ok okay sure please".split())  # enough of an answer to a question
 _SENTENCE_END = re.compile(r"[.?!…。？！]")
 _AFTER_NAME = " \t\n,.:;!?…-–—"
 _PAUSES = frozenset(",.:;!?…-–—")
@@ -208,6 +216,18 @@ def _other_talk(text: str) -> bool:
     return len(said) >= 3 and not any(_NAME.fullmatch(w) for w in said[:3]) and not _calls(said)[0]
 
 
+def ends_the_talk(text: str, question: bool = False) -> bool:
+    """ "Okay, thank you." or "never mind" after an answer: there is nothing to
+    do. question: Freefall asked something, so "okay" is a yes."""
+    halt = cut_in(text, "runs")
+    if halt is not None and halt.request == "stop":
+        return True
+    said = [w for w, *_ in _words(text)]
+    if question and _YES.intersection(said):
+        return False
+    return all(w in _THANKS or w in _FILLERS for w in said)
+
+
 def goes_on(request: str) -> bool:
     """The pause came in the middle: "open Chrome and search for"."""
     words = _words(request)
@@ -218,7 +238,7 @@ def goes_on(request: str) -> bool:
 class _Piece:
     """A sentence, or its start, waiting to be read."""
 
-    kind: str  # "check": still being said, "end", or "expired": nothing came
+    kind: str  # "check": still being said, "end", "expired": nothing came, or "reply": the wait after an answer began
     sentence: int = 0
     pcm: bytes = b""
     ours: bool = False  # it seems to be for Freefall
@@ -232,8 +252,9 @@ class WakeListener:
 
     say(state, text)     "listening": its name was heard, more is expected;
                          "request": `text` goes to the planner; "idle"
-    request(text, cuts)  awaited, one at a time. cuts: it is about the task
-                         that runs or just ended
+    request(text, cuts, reply)  awaited, one at a time. cuts: it is about the
+                         task that runs or just ended. reply: said without the
+                         name after an answer, so it may be other talk
     failed(exc)          the speech model cannot be used: listening has ended
     turn()               what `cut_in` may be about now, "" for nothing
     cut()                awaited: the task that runs is wrong and stops at
@@ -242,7 +263,10 @@ class WakeListener:
 
     IDLE_PAUSE_MS = 500  # ends a sentence not (yet) known to be for Freefall
     PAUSE_MS = 1000  # ends one that is
-    FOLLOW_S = 5.0  # after only its name, the next sentence may start this late
+    FOLLOW_S = 10.0  # after only its name, the next sentence may start this late
+    REPLY_S = 10.0  # and after an answer, counted from when Freefall stops talking
+    REPLY_SURE_S = 0.8  # this much sound from the room: Freefall is not (about to be) talking
+    REPLY_GIVE_UP_S = 60.0  # no answer is this long: the microphone is muted
     GOES_ON_S = 3.0  # and the rest of a request that stopped in the middle
     NO_S = 2.5  # "No." and, this much later, what to do instead
     GIVE_UP_S = 15.0  # listening never waits longer than this for words
@@ -256,7 +280,7 @@ class WakeListener:
         self,
         transcribe: Callable[[bytes], Awaitable[str]],
         say: Callable[[str, str], Awaitable[None]],
-        request: Callable[[str, bool], Awaitable[None]],
+        request: Callable[[str, bool, bool], Awaitable[None]],
         failed: Callable[[Exception], Awaitable[None]],
         rate: int = 24000,
         turn: Callable[[], str] = lambda: "",
@@ -279,6 +303,11 @@ class WakeListener:
         self._held = ""  # the start of a request that goes on after a pause
         self._cuts = False  # the request being put together is about a task
         self._no: tuple[str, float] | None = None  # a "No." on its own, and when
+        self.replying = False  # the sentence waited for follows an answer (answered)
+        self._reply_ends = 0.0  # when that wait is over
+        self._question = False  # that answer was a question
+        self._talks_until: float | None = None  # Freefall may still be saying its answer, at most until then
+        self._room_s = 0.0  # sound from the room since it stopped
         self._queue: list[_Piece] = []
         self._worker: asyncio.Task | None = None
 
@@ -293,18 +322,58 @@ class WakeListener:
                 return
             piece = pcm[i : i + step]
             self._samples += len(piece) // 2
+            if self._talks_until is not None:
+                self._after_answer(piece)
             for event in self.vad.feed(piece, emit_speech=False):
                 if event.kind == "start":
                     self._sentence += 1
                     self._began, self._checks = self.now, list(self.CHECKS_S)
-                    self._ours = self._awaited = self._until is not None
-                    self._until = None
                     self._turn = self._turn_now()
+                    self._ours = self._awaited = self._until is not None and not (
+                        self.replying and (self._turn == "runs" or self.now > self._until)
+                    )
+                    self._until = self._talks_until = None
+                    if not self._awaited:
+                        self.replying = False
+                    elif self.replying and not self.listening:
+                        self._add(_Piece("reply"))
                 elif event.kind == "end":
                     began = self._began or 0.0
                     self._add(_Piece("end", self._sentence, event.pcm, self._ours, self._awaited, self._turn, began))
                     self._began, self._ours, self._awaited = None, False, False
             self._due()
+
+    def answered(self, question: bool = False) -> None:
+        """A task the user spoke for ended: they may go on without the name.
+        The app sends silence (zeros) for as long as Freefall talks
+        (HandsFree.swift), so the time counts from the first sound of the
+        room after that."""
+        if not self.listening:
+            self._talks_until, self._room_s = self.now + self.REPLY_GIVE_UP_S, 0.0
+            self._question = question
+
+    def forget_answer(self) -> None:
+        """Another task starts: there is nothing to go on from. A sentence
+        that has begun still counts."""
+        self._talks_until = None
+        if self.replying and self._began is None:
+            self.replying, self._until = False, None
+            if self.listening:
+                self._add(_Piece("expired"))
+
+    def _after_answer(self, piece: bytes) -> None:
+        if not any(piece):
+            self._room_s, self._until, self.replying = 0.0, None, False
+            if self.now >= self._talks_until:
+                self._talks_until = None
+            return
+        if not self._room_s:
+            self.replying = True
+            self._until = self._reply_ends = self.now + self.REPLY_S
+        self._room_s += len(piece) / 2 / self.rate
+        if self._room_s >= self.REPLY_SURE_S:
+            self._talks_until = None
+            self._add(_Piece("reply"))
 
     def close(self) -> None:
         """The microphone closed: what was not a request yet is dropped."""
@@ -340,6 +409,9 @@ class WakeListener:
                 piece = self._queue.pop(0)
                 if piece.kind == "expired":
                     await self._finish(self._held)
+                elif piece.kind == "reply":
+                    if self.replying and self._turn_now() != "runs":
+                        await self._listen()
                 elif piece.kind == "check":
                     await self._check(piece)
                 else:
@@ -387,6 +459,7 @@ class WakeListener:
         no = heard is None and piece.turn == "runs" and said & _NOS and not said - _CUTS - _SOFT - _FILLERS
         self._no = (text, self.now) if no else None
         if heard is not None:
+            self.replying = False  # it was named, or is about the task
             self._held = ""  # said again: it starts over
             self._cuts = self._cuts or heard.cuts
         if heard is not None and heard.cuts and not heard.request:
@@ -396,10 +469,14 @@ class WakeListener:
             await self._decide(heard.request)
         elif heard is not None:
             await self._wait(self.FOLLOW_S)
-        elif awaited and _says_something(text):
+        elif awaited and self.replying and _says_something(text) and ends_the_talk(text, self._question):
+            await self._finish("")
+        elif awaited and (_says_something(text) or (self.replying and self._question and _YES.intersection(said))):
             await self._decide(f"{self._held} {text}".strip())
         elif awaited:
-            await self._wait(self.GOES_ON_S)  # a cough or an "um": still listening
+            # A cough or an "um": still listening.
+            left = self._reply_ends - self.now if self.replying else 0.0
+            await self._wait(max(self.GOES_ON_S, left))
         elif self._until is None and not self._ours:
             await self._finish("")
 
@@ -428,10 +505,11 @@ class WakeListener:
     async def _finish(self, request: str) -> None:
         was, self.listening = self.listening, False
         cuts, self._cuts = self._cuts, False
+        reply, self.replying = self.replying, False
         self._held, self._until = "", None
         self.vad.hangover_ms = self.IDLE_PAUSE_MS
         if request:
             await self._say("request", request)
-            await self._request(request, cuts)
+            await self._request(request, cuts, reply)
         elif was:
             await self._say("idle", "")

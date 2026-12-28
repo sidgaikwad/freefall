@@ -104,7 +104,7 @@ class Room:
         self.events, self.requests, self.failures = [], [], []
         self.read = 0
         self.broken = False
-        self.turn, self.cuts = "", []
+        self.turn, self.cuts, self.replies = "", [], []
         self.w = WakeListener(
             self.transcribe, self.say, self.request, self.failed, rate=RATE, turn=lambda: self.turn, cut=self.cut
         )
@@ -124,8 +124,9 @@ class Room:
     async def say(self, state, text):
         self.events.append((state, text) if text else state)
 
-    async def request(self, text, cuts):
+    async def request(self, text, cuts, reply):
         self.requests.append(text)
+        self.replies.append(reply)
         self.cuts.append(cuts)
         if cuts:
             self.turn = "stopped" if text == "stop" else "runs"
@@ -189,7 +190,7 @@ def test_a_pause_after_the_name(pause):
 
 
 def test_only_the_name_and_then_nothing():
-    r = room("Friday", 8.0, "open the window please")
+    r = room("Friday", 9.5, "open the window please")
     assert r.events == ["listening", "idle"] and r.requests == []
 
 
@@ -367,3 +368,94 @@ def test_the_name_and_a_correction():
 def test_a_stop_and_then_the_right_thing():
     r = room("stop", "open the second one", turn="runs")
     assert r.requests == ["stop", "open the second one"] and r.cuts == [True, True]
+
+
+def after_an_answer(*steps, question=False, talks=3.0, turn="done"):
+    """A request, its answer read out for `talks` s (the app sends zeros
+    meanwhile), and then `steps`: a sentence, or seconds of a quiet room."""
+
+    async def run():
+        r = Room()
+        await r.sound(0.5, 3)
+        await r.speak("Friday how are you")
+        r.turn = turn
+        r.events.clear(), r.requests.clear(), r.replies.clear()
+        r.w.answered(question)
+        await r.sound(0.2, 3)  # still on its way when the answer starts
+        await r.sound(talks, 0)
+        for s in steps:
+            await (r.speak(s) if isinstance(s, str) else r.sound(s, 3))
+        return r
+
+    return asyncio.run(run())
+
+
+def test_after_an_answer_the_next_sentence_needs_no_name():
+    r = after_an_answer(1.0, "what is the weather like in Pune")
+    assert r.requests == ["what is the weather like in Pune"] and r.replies == [True]
+    assert r.events == ["listening", ("request", "what is the weather like in Pune")]
+
+
+@pytest.mark.parametrize("talks", [0.0, 3.0, 20.0])
+def test_the_ten_seconds_begin_when_it_stops_talking(talks):
+    assert after_an_answer(9.0, "open my mail", talks=talks).requests == ["open my mail"]
+    late = after_an_answer(10.5, "open my mail", talks=talks)
+    assert late.requests == [] and late.events == ["listening", "idle"], "the star goes away by itself"
+
+
+def test_it_does_not_show_as_listening_while_it_talks():
+    assert after_an_answer(talks=5.0).events == []
+
+
+def test_a_muted_microphone_does_not_wait_forever():
+    assert after_an_answer(1.0, "open my mail", talks=61.0).requests == []
+
+
+def test_a_cough_leaves_the_rest_of_the_ten_seconds():
+    assert after_an_answer(0.5, "um", 5.0, "open my mail").requests == ["open my mail"]
+
+
+@pytest.mark.parametrize("text", ["thanks", "okay thank you", "never mind", "stop", "great thanks Friday"])
+def test_thanks_ends_it_without_a_task(text):
+    r = after_an_answer(1.0, text, 1.0, "we should leave at nine")
+    assert r.requests == [] and r.events == ["listening", "idle"]
+
+
+@pytest.mark.parametrize("text", ["yes", "okay", "yes please", "no", "the second one"])
+def test_an_answer_to_its_question(text):
+    assert after_an_answer(1.0, text, question=True).requests == [text]
+
+
+def test_yes_to_no_question_is_nothing():
+    assert after_an_answer(1.0, "yeah").requests == []
+
+
+def test_a_correction_after_an_answer_is_still_one():
+    r = after_an_answer(1.0, "now open the first one")
+    assert r.requests == ["now open the first one"] and r.cuts[-1] is True and r.replies == [False]
+
+
+def test_the_name_may_be_said_too():
+    r = after_an_answer(1.0, "Friday open my mail")
+    assert r.requests == ["open my mail"] and r.replies == [False]
+
+
+def test_only_one_sentence_counts_and_not_what_was_said_before_the_answer():
+    r = after_an_answer(1.0, "open my mail", 1.0, "did you lock the door")
+    assert r.requests == ["open my mail"]
+
+    async def run():
+        r = Room()
+        await r.sound(0.5, 3)
+        r.words[4000] = ("we should leave at nine or ten".split(), 3.0)
+        await r.sound(1.5, 4000)  # someone is in the middle of a sentence
+        r.w.answered()
+        await r.sound(1.5, 4000)
+        await r.sound(1.4, 3)
+        return r
+
+    assert asyncio.run(run()).requests == []
+
+
+def test_a_task_that_runs_again_ends_the_wait():
+    assert after_an_answer(1.0, "what is the weather like in Pune", turn="runs").requests == []
