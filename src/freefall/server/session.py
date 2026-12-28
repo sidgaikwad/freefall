@@ -634,15 +634,22 @@ class Session:
         finally:
             self.pending.pop(key, None)
 
-    async def answers_drive(self, text, by) -> bool:
+    async def answers_drive(self, text, by, room: bool = False) -> bool:
         """The user said or typed yes or no while a Drive ask is open: the
         brain answers it (drive.answered tells the app to close the card).
-        Anything else is not an answer and goes on as before."""
+        Anything else is not an answer and goes on as before.
+
+        room: the open microphone heard it, with no key held. A television or
+        someone on a call is heard too, so that can refuse Drive but never
+        give it: the ask stays open for a click, typed words or the talk keys."""
         from .dispatch import drive_answer
 
         rid = self.drive_open
         if rid is None or (approved := drive_answer(text)) is None:
             return False
+        if room and approved:
+            log("a yes from the open microphone does not give Drive")
+            return True
         self.drive_by[rid] = by
         self.resolve(rid, approved)
         await self.emit("drive.answered", request_id=rid, approved=approved, by=by)
@@ -950,7 +957,7 @@ class Session:
 
         async def request(text: str, cuts: bool) -> None:
             self.request_pointer = _point(self.state.get("pointer"))
-            self.transcription = asyncio.create_task(self.heard(text, cuts))
+            self.transcription = asyncio.create_task(self.heard(text, cuts, room=True))
             await asyncio.wait({self.transcription})
 
         async def failed(exc: Exception) -> None:
@@ -1077,14 +1084,15 @@ class Session:
             except Exception:
                 raise exc from None
 
-    async def heard(self, text: str, cuts: bool = False) -> None:
+    async def heard(self, text: str, cuts: bool = False, room: bool = False) -> None:
         """A transcript the app made on device after this brain could not
         transcribe the recording: the same path as this brain's own (noise
         tags dropped, a stop word stops, anything else is the user's task).
-        cuts: hands-free, words about the task that runs or just ended."""
-        await self.listen(b"", transcript=text, cuts=cuts)
+        cuts: hands-free, words about the task that runs or just ended.
+        room: hands-free, anyone near the microphone may have said it."""
+        await self.listen(b"", transcript=text, cuts=cuts, room=room)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None, cuts: bool = False):
+    async def listen(self, pcm, early=None, transcript: str | None = None, cuts: bool = False, room: bool = False):
         try:
             failure = None
             text = transcript
@@ -1116,7 +1124,7 @@ class Session:
                 await self.cut()
                 self.cut_rest = []  # a stop ends what waited too
                 return
-            if await self.answers_drive(text, "voice"):
+            if await self.answers_drive(text, "voice", room=room):
                 return  # a yes or no to the open Drive ask, not a new task
             if not self.guard_tripped():
                 await (self.correct(text) if cuts else self.start(text, user=True))  # spoken by the user
