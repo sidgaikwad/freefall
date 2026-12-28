@@ -459,3 +459,76 @@ def test_only_one_sentence_counts_and_not_what_was_said_before_the_answer():
 
 def test_a_task_that_runs_again_ends_the_wait():
     assert after_an_answer(1.0, "what is the weather like in Pune", turn="runs").requests == []
+
+
+# Hands-free for one voice: `mine` says whose voice a sentence is in.
+
+
+def one_voice(*script, mine):
+    """`mine`: the answer for each sentence, asked with its sound."""
+    asked = []
+
+    async def run():
+        r = Room()
+
+        async def is_mine(pcm):
+            asked.append(len(pcm) / 2 / RATE)
+            return mine(r) if callable(mine) else mine
+
+        r.w._mine = is_mine
+        await r.sound(0.5, 3)
+        for step in script:
+            if isinstance(step, float):
+                await r.sound(step, 3)
+            elif isinstance(step, tuple):
+                await r.speak(*step)
+            else:
+                await r.speak(step)
+        await r.sound(1.0, 3)
+        return r
+
+    return asyncio.run(run()), asked
+
+
+def test_the_users_own_voice_is_answered():
+    r, asked = one_voice("Friday open Mail", mine=True)
+    assert r.requests == ["open Mail"] and asked
+
+
+@pytest.mark.parametrize("said", ["Friday open Mail", "Hello Friday can you open YouTube", "Friday"])
+def test_another_voice_starts_nothing_and_shows_nothing(said):
+    r, asked = one_voice(said, 9.0, "open the window please", mine=False)
+    assert r.requests == [] and r.events == [] and asked
+
+
+def test_other_talk_is_never_compared():
+    _, asked = one_voice("so what did you do at the weekend", mine=True)
+    assert asked == []
+
+
+def test_anybody_can_say_stop():
+    r, _ = one_voice("Friday stop", mine=False)
+    assert r.requests == ["stop"]
+
+
+def test_after_the_users_friday_another_voice_does_not_take_the_turn():
+    # Only the sentence with one word is in the user's voice.
+    r, _ = one_voice(("Friday", 1.4), "open the garage door", mine=lambda r: len(r.words) == 1)
+    assert r.requests == [] and r.events[0] == "listening"
+
+
+def test_a_voice_check_that_fails_ends_hands_free():
+    async def run():
+        r = Room()
+
+        async def broken(pcm):
+            raise RuntimeError("no voice model")
+
+        r.w._mine = broken
+        await r.sound(0.5, 3)
+        await r.speak("Friday open Mail")
+        await r.sound(1.0, 3)
+        return r
+
+    r = asyncio.run(run())
+    assert r.failures == ["no voice model"] and r.requests == [] and r.w.closed

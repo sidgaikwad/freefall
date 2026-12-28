@@ -259,6 +259,9 @@ class WakeListener:
     turn()               what `cut_in` may be about now, "" for nothing
     cut()                awaited: the task that runs is wrong and stops at
                          once; what to do instead may follow as a request
+    mine(pcm)            awaited: this sounds like the user (voice_match.py).
+                         Asked before anything a sentence says is done, except
+                         a plain "stop": that works for everybody
     """
 
     IDLE_PAUSE_MS = 500  # ends a sentence not (yet) known to be for Freefall
@@ -285,9 +288,10 @@ class WakeListener:
         rate: int = 24000,
         turn: Callable[[], str] = lambda: "",
         cut: Callable[[], Awaitable[None]] | None = None,
+        mine: Callable[[bytes], Awaitable[bool]] | None = None,
     ):
         self._transcribe, self._say, self._request, self._failed = transcribe, say, request, failed
-        self._turn_now, self._cut = turn, cut
+        self._turn_now, self._cut, self._mine = turn, cut, mine
         self.rate = rate
         self.vad = EnergyVAD(rate=rate, hangover_ms=self.IDLE_PAUSE_MS, max_utterance_s=self.MAX_S)
         self.listening = False
@@ -435,6 +439,10 @@ class WakeListener:
             if _other_talk(text):
                 self._checks.clear()  # read once more, at its end
             return
+        if (heard.sure or (heard.request and not heard.cuts)) and not await self._is_mine(piece, heard):
+            return  # the whole sentence is asked about once more, at its end
+        if piece.sentence != self._sentence or self._began is None:
+            return
         if heard.sure:
             # The wrong thing stops now, not when the sentence is over.
             self._ours = self._awaited = True
@@ -443,6 +451,11 @@ class WakeListener:
         elif heard.request and not heard.cuts:  # "Friday" alone may still go on about the day
             self._ours = True
             await self._listen()
+
+    async def _is_mine(self, piece: _Piece, heard: Heard | None) -> bool:
+        if self._mine is None or (heard is not None and heard.request == "stop"):
+            return True
+        return await self._mine(piece.pcm)
 
     async def _wrong(self) -> None:
         self._cuts = True
@@ -456,6 +469,8 @@ class WakeListener:
         text, awaited = await self._text(piece), piece.awaited
         heard = _read(text, piece.turn)
         said = {w for w, *_ in _words(text)}
+        if (heard is not None or (awaited and said)) and not await self._is_mine(piece, heard):
+            heard, text, said = None, "", set()  # somebody else: as if it had been a cough
         no = heard is None and piece.turn == "runs" and said & _NOS and not said - _CUTS - _SOFT - _FILLERS
         self._no = (text, self.now) if no else None
         if heard is not None:
