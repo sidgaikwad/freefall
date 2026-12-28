@@ -165,21 +165,15 @@ public protocol PCMSink: AnyObject {
 
 extension VoicePlayer: PCMSink {}
 
-public final class OpenAISpeech: SpeechEngine {
-    public let name = "openai"
-    public static let endpoint = URL(string: "https://api.openai.com/v1/audio/speech")!
-    public static let model = "gpt-4o-mini-tts"
+/// Lines whose sound arrives in pieces: played in order, from the first piece.
+public class StreamedSpeech: SpeechEngine {
+    public let name: String
     /// 100 ms of PCM16 at 24 kHz: the first chunk played, and each after it.
     static let chunkBytes = 4_800
 
-    /// Bytes of the response body as they arrive; throws on a non-2xx status.
-    public typealias Fetch = (URLRequest) -> AsyncThrowingStream<Data, Error>
-
-    let key: String
-    let voice: String
+    /// 1 is normal speed.
     let speed: Double
     let sink: PCMSink
-    let fetch: Fetch
     let fallback: SpeechEngine?
     /// Plain-words errors (never the key), for the client log.
     public var onError: ((String) -> Void)?
@@ -199,28 +193,18 @@ public final class OpenAISpeech: SpeechEngine {
         lock.withLock { worker != nil || ProcessInfo.processInfo.systemUptime < playedBy } || fallback?.isSpeaking == true
     }
 
-    public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
-                fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
-        self.key = key
-        self.voice = voice
-        // 0.5 -> 1x; 0 -> 0.5x; 1 -> 2x (the API takes 0.25...4).
+    init(name: String, rate: Double, sink: PCMSink, fallback: SpeechEngine?) {
+        self.name = name
+        // 0.5 -> 1x; 0 -> 0.5x; 1 -> 2x.
         self.speed = pow(2, (min(1, max(0, rate)) - 0.5) * 2)
         self.sink = sink
         self.fallback = fallback
-        self.fetch = fetch
     }
 
-    public func request(for text: String) -> URLRequest {
-        var r = URLRequest(url: Self.endpoint)
-        r.httpMethod = "POST"
-        r.timeoutInterval = 20
-        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["model": Self.model, "input": text, "voice": voice, "response_format": "pcm",
-                                   "speed": (speed * 100).rounded() / 100]
-        r.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
-        return r
-    }
+    /// PCM16 24 kHz mono for one line, in pieces as they are made.
+    func audio(for text: String) -> AsyncThrowingStream<Data, Error> { AsyncThrowingStream { $0.finish() } }
+    /// "cloud voice", for the client log.
+    var label: String { name }
 
     public func speak(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -284,7 +268,7 @@ public final class OpenAISpeech: SpeechEngine {
             var pending = Data()
             var played = false
             do {
-                for try await bytes in fetch(request(for: text)) {
+                for try await bytes in audio(for: text) {
                     guard current(gen) else { return }
                     pending.append(bytes)
                     while pending.count >= Self.chunkBytes {
@@ -301,7 +285,7 @@ public final class OpenAISpeech: SpeechEngine {
                 }
             } catch {
                 guard current(gen) else { return }
-                onError?("cloud voice failed: \(Self.describe(error)); using the on-device voice")
+                onError?("\(label) failed: \(Self.describe(error)); using the Mac's voice")
                 if !played { fallback?.speak(text) }
             }
         }
@@ -312,6 +296,41 @@ public final class OpenAISpeech: SpeechEngine {
     static func describe(_ error: Error) -> String {
         if case FetchError.status(let code) = error { return "HTTP \(code)" }
         return (error as? URLError).map { "network error \($0.code.rawValue)" } ?? "error"
+    }
+}
+
+public final class OpenAISpeech: StreamedSpeech {
+    public static let endpoint = URL(string: "https://api.openai.com/v1/audio/speech")!
+    public static let model = "gpt-4o-mini-tts"
+
+    /// Bytes of the response body as they arrive; throws on a non-2xx status.
+    public typealias Fetch = (URLRequest) -> AsyncThrowingStream<Data, Error>
+
+    let key: String
+    let voice: String
+    let fetch: Fetch
+    override var label: String { "cloud voice" }
+
+    public init(key: String, voice: String = "alloy", rate: Double = 0.5, sink: PCMSink = VoicePlayer(),
+                fallback: SpeechEngine? = nil, fetch: @escaping Fetch = OpenAISpeech.urlSessionFetch) {
+        self.key = key
+        self.voice = voice
+        self.fetch = fetch
+        super.init(name: "openai", rate: rate, sink: sink, fallback: fallback)
+    }
+
+    override func audio(for text: String) -> AsyncThrowingStream<Data, Error> { fetch(request(for: text)) }
+
+    public func request(for text: String) -> URLRequest {
+        var r = URLRequest(url: Self.endpoint)
+        r.httpMethod = "POST"
+        r.timeoutInterval = 20
+        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["model": Self.model, "input": text, "voice": voice, "response_format": "pcm",
+                                   "speed": (speed * 100).rounded() / 100]
+        r.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        return r
     }
 
     /// URLSession streaming: yields the body in pieces as they arrive.

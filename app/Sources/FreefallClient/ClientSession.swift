@@ -362,8 +362,8 @@ public final class ClientSession {
     public func setSpeech(_ settings: SpeechSettings?, key: () -> String?) {
         speaker?.stop()
         speaker = Freefall.voiceOutput ? settings.flatMap { Speech.make($0, openAIKey: key) } : nil
-        if let cloud = speaker as? OpenAISpeech {
-            cloud.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log("\(m)") } }
+        if let streamed = speaker as? StreamedSpeech {
+            streamed.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log("\(m)") } }
         }
     }
 
