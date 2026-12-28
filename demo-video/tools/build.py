@@ -75,13 +75,13 @@ open('assets/img/mic.svg', 'w').write('<svg xmlns="http://www.w3.org/2000/svg" v
 open('assets/img/star.svg', 'w').write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34"><path d="M0 17Q15.4 15.6 17 1 18.600 15.600 34 17 18.600 18.400 17 33 15.400 18.400 0 17Z"/><circle cx="17" cy="17" r="3.4"/></svg>')
 
 # ---- Step counter and the note about the waits
-steps = Q['steps']; N = len(steps); hud0 = T('open') - .3
+steps = Q['steps']; steps[0] = T('open', 15.8); N = len(steps); hud0 = T('open') - .3
 roll = ''.join(f"tl.to('#roll',{{y:{-(i + 1) * 40},duration:.24,ease:'power3.out',overwrite:'auto'}},{t});" for i, t in enumerate(steps))
 comp('hud', f""".tag{{opacity:0;position:absolute;top:54px;height:64px;border-radius:32px;display:flex;align-items:center;padding:0 30px;font-size:29px;font-weight:560;letter-spacing:-.012em;{CHIP}}}
 #note{{left:96px}} #count{{right:96px;gap:12px}} #win{{height:40px;overflow:hidden;min-width:38px;text-align:right;font-variant-numeric:tabular-nums;font-weight:680;color:#bfeaff}} #roll div{{height:40px;line-height:40px}}""",
      f'''        <div class="tag" id="note">Real screen recording, waits shortened</div>
         <div class="tag" id="count" data-layout-allow-overflow><span>Step</span><div id="win" data-layout-allow-overflow><div id="roll">{''.join(f'<div>{i}</div>' for i in range(N + 1))}</div></div></div>''',
-     f"tl.set('.tag',{{opacity:0,y:-26}},0);tl.to('#note',{{opacity:1,y:0,duration:.6,ease:'power3.out'}},{r(hud0)});tl.to('#note',{{opacity:0,y:-26,duration:.45,ease:'power3.in'}},{r(T('ask2') + .4)});tl.to('#count',{{opacity:1,y:0,duration:.6,ease:'power3.out'}},{r(hud0 + .1)});tl.to('#count',{{opacity:0,y:-26,duration:.45,ease:'power3.in'}},{r(OUT - .3)});" + roll)
+     f"tl.set('.tag',{{opacity:0,y:-26}},0);tl.to('#note',{{opacity:1,y:0,duration:.6,ease:'power3.out'}},{r(hud0)});tl.to('#note',{{opacity:0,y:-26,duration:.45,ease:'power3.in'}},{r(T('ask2') + .4)});tl.to('#count',{{opacity:1,y:0,duration:.6,ease:'power3.out'}},{r(steps[0] - .25)});tl.to('#count',{{opacity:0,y:-26,duration:.45,ease:'power3.in'}},{r(OUT - .3)});" + roll)
 
 # ---- Words of the opening and the ending
 def words(s): return ' '.join(f'<b>{w}</b>' for w in s.split(' '))
@@ -90,15 +90,15 @@ comp('titles', """.t{position:absolute;left:0;right:0;text-align:center;letter-s
      f'''        <div class="t" id="t1">{words('This is Friday.')}</div>
         <div class="t" id="t2">{words('You talk. She works your Mac.')}</div>
         <div class="t" id="t3">{words('Just say the name.')}</div>
-        <div class="t" id="t4">2 flights, 1 hotel, 3 calendar events and a plan for every day, from {len(SAY)} sentences.</div>''',
+        <div class="t" id="t4">2 flights, 1 hotel, 3 calendar events and a plan for every day, from one conversation.</div>''',
      f"""const inn=(s,t,g=.07)=>tl.fromTo(s,{{opacity:0,y:64,filter:'blur(12px)'}},{{opacity:1,y:0,filter:'blur(0px)',duration:.8,ease:'power4.out',stagger:g}},t),out=(s,t)=>tl.to(s,{{opacity:0,y:-54,filter:'blur(10px)',duration:.36,ease:'power3.in',stagger:.03}},t);
-tl.set('.t b,#t4',{{opacity:0}},0);inn('#t1 b',.6);out('#t1 b',1.95);inn('#t2 b',2.15,.055);out('#t2 b',4.0);inn('#t3 b',{r(OUT + 2.75)});inn('#t4',{r(OUT + 3.5)});tl.to('#t3 b,#t4',{{opacity:0,duration:.6,ease:'none'}},{r(D - .68)});""")
+tl.set('.t b,#t4',{{opacity:0}},0);inn('#t1 b',.6);out('#t1 b',1.95);inn('#t2 b',2.15,.055);out('#t2 b',3.85);inn('#t3 b',{r(OUT + 2.75)});inn('#t4',{r(OUT + 3.5)});tl.to('#t3 b,#t4',{{opacity:0,duration:.6,ease:'none'}},{r(D - .68)});""")
 
 # ---- Sound
-def sfx(i, f, t, v, d): return f'      <audio id="fx{i:02d}" src="assets/sfx/{f}.mp3" data-start="{r(t)}" data-duration="{d}" data-volume="{v}" data-track-index="{20 + i % 4}"></audio>'
+def sfx(i, f, t, v, d): return f'      <audio id="fx{i:02d}" src="assets/sfx/{f}.mp3" data-start="{r(t)}" data-duration="{d}" data-volume="{r(v * 1.25)}" data-track-index="{20 + i % 4}"></audio>'
 FX = [('impact-bass-1', .3, .34, 2.1), ('whoosh-cinematic', 3.7, .30, 3.2), ('whoosh', T('list') + .35, .16, .57), ('whoosh', T('back') + .7, .14, .57), ('whoosh', T('pull') + .1, .14, .57), ('whoosh', T('near', 348.4) + .3, .14, .57),
       ('whoosh', T('cal') + 1.1, .14, .57), ('whoosh', T('week') + .3, .16, .57), ('whoosh-cinematic', c0 + .5, .18, 3.0), ('whoosh', T('gath') - .5, .18, .57), ('whoosh', T('noteh') - .1, .15, .57),
-      ('riser', OUT - 1.9, .16, 3.6), ('impact-bass-2', OUT + 2.3, .46, 2.5)]
+      ('riser', OUT - 1.9, .16, 3.6), ('impact-bass-2', OUT + 2.3, .2, 2.5)]
 FX += [('click-soft', T(n, s), .42, .36) for n, s in [('pick', 56.0), ('sel', 88.9), ('filt', 137.3), ('filt', 140.4), ('filt', 149.4), ('merc', 560.9), ('cal', 637.4), ('look', 661.6), ('ev1', 684.6), ('ev2', 705.4), ('gath', 870.6), ('gath', 876.9), ('note', 884.0)]]
 FX += [('typing', T('cal') + .05, .22, .9), ('typing', T('type') + .5, .22, 1.2), ('typing', T('noteh', 893.75), .26, 1.4)]
 FX.sort(key=lambda f: f[1]); fx = '\n'.join(sfx(i, *f) for i, f in enumerate(FX))
