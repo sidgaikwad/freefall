@@ -437,3 +437,93 @@ def test_a_direct_batch_keeps_the_app_unknown_as_on_main(monkeypatch):
             return apps
 
     assert asyncio.run(run()) == [None]
+
+
+# ---------------------------------------------------------------- a shortcut, then the list, in one reply
+
+NOTE_LINES = 'type "Day one\\nDay two"'
+
+
+async def _after_a_shortcut(monkeypatch, report, before="press cmd+n"):
+    """The real session and SessionBrain: one reply makes a new note and types
+    a list. `report(cmd_id)`: the client.state the Mac app sends once `before`
+    ran (None: it sends none). Returns "ran" or the ask's summary."""
+    import json
+
+    from test_elements import client
+    from test_server import frame, send
+    from test_stale_app_focus import state
+
+    from freefall.providers.fake import FakeProvider
+
+    for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": 0, "step_done": 1.0}))
+    planner = FakeProvider(script=[f'{before}\n{NOTE_LINES}\ndone "ok"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    async with client(decider="fake", platform="macos") as (ws, s):
+        s.capabilities |= {"focus.bundle", "focus.settled"}
+        start = {"role": "AXTextArea", "title": "", "bundle": NOTES}
+        await send(ws, "client.state", **state("Notes", NOTES, start, NOTES))
+        await asyncio.sleep(0.05)
+        await send(ws, "input.text.append", text="Write the plan in a new note")
+        out, seq = None, 18
+        async with asyncio.timeout(15):
+            while True:
+                event = json.loads(await ws.recv())
+                kind, data = event["type"], event["data"]
+                if kind == "computer.commands":
+                    for c in data["cmds"]:
+                        if c["line"] == NOTE_LINES:
+                            out = out or "ran"
+                        await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                        if c["line"] == before and report is not None:
+                            from freefall.server.dispatch import FOCUS_REPORT_LAG_S
+
+                            await asyncio.sleep(FOCUS_REPORT_LAG_S + 0.1)
+                            await send(ws, "client.state", **report(c["cmd_id"]))
+                        await ws.send(frame(seq=seq))
+                        await send(ws, "media.frame.meta", seq=seq, display=7)
+                        seq += 1
+                elif kind == "confirm.request":
+                    out = out or data["summary"]
+                    await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)
+                elif kind == "error" or (kind == "task.updated" and data.get("state") in ("done", "failed")):
+                    return out
+
+
+def _report(app, bundle, role="AXTextArea", title="", after=None):
+    from test_stale_app_focus import state
+
+    return lambda cmd_id: state(
+        app, bundle, {"role": role, "title": title, "bundle": bundle, "after_cmd": after or cmd_id}, bundle
+    )
+
+
+@pytest.mark.parametrize("before", ["press cmd+n", "press cmd+b"])
+def test_a_list_typed_right_after_a_shortcut_in_a_note_runs(monkeypatch, before):
+    """The report read after the shortcut names Notes and its text area: what
+    the next reply would read at its start, so the list does not ask."""
+    assert asyncio.run(_after_a_shortcut(monkeypatch, _report("Notes", NOTES), before)) == "ran"
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        None,  # nothing says where the keys go after the shortcut
+        _report("Notes", NOTES, after="c_000000000000"),  # read before the shortcut ran
+        _report("Slack", SLACK, title="Message #general"),  # the shortcut brought a chat forward
+        _report("Safari", SAFARI),  # another app that is no editor
+        _report("Notes", NOTES, role="AXTextField", title="Title"),  # a single line in Notes
+        _report("Notes", NOTES, title="Add a comment"),  # reads like a chat
+    ],
+    ids=["no-report", "older-report", "chat-in-front", "browser-in-front", "single-line-field", "comment-box"],
+)
+def test_a_list_after_a_shortcut_still_asks_when_the_note_is_not_certain(monkeypatch, report):
+    assert asyncio.run(_after_a_shortcut(monkeypatch, report)) not in ("ran", None)
+
+
+def test_a_list_after_an_arrow_key_still_asks(monkeypatch):
+    """Another rule, unchanged: after Down or Cmd+Down the gate cannot follow
+    what is on the line, also in a note."""
+    assert asyncio.run(_after_a_shortcut(monkeypatch, _report("Notes", NOTES), "press cmd+down")) not in ("ran", None)

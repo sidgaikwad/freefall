@@ -73,6 +73,7 @@ from ..safety.gate import (
     CHORD_MODIFIERS,
     FOCUS_KEYS,
     MODIFIER_KEYS,
+    MULTILINE_ROLES,
     REPORTED_FOCUS,
     SECURE_FIELD,
     TEXT_VERBS,
@@ -1067,6 +1068,7 @@ class Brain:
         self._held_at: tuple[int, int] | None = None  # where the held mouse button went down
         self._focus_moved_t = 0.0  # monotonic time the last focus-moving line ran
         self._plan_app_lost = False  # a line planned this turn may send keys elsewhere (_plan)
+        self._app_rereads = True  # a line planned when its turn has come may name the app again (_reread_app)
         # The frame this turn's element table should be for (_table_blind).
         self._table_for: int | None = None
         # A client refused typing into a password field the brain could not
@@ -1826,8 +1828,25 @@ class Brain:
         return (
             cmd.verb == "type"
             and has_line_break(cmd.args["text"])
-            and all(search_or_address_field(e) or editor_text_area(e, self._plan_app) for e in known)
+            and all(
+                search_or_address_field(e)
+                or editor_text_area(e, self._plan_app)
+                or (self._plan_app_lost and self._app_rereads and e.get("role") in MULTILINE_ROLES)
+                for e in known
+            )
         )
+
+    def _reread_app(self) -> None:
+        """The app keys go to, read again for a line the dispatcher plans when
+        its turn has come: every line before it has run, as at the start of a
+        reply. After `press cmd+n` or `open "Notes"` the app was unknown for
+        the rest of the reply, so a list typed into the new note asked, and
+        the same line in the next reply did not. The same reading decides
+        both (`plan_app_now`): only a focus report from after the last line
+        that ran names the app. None that fresh: still unknown, and it asks."""
+        if self._plan_app_lost and self._app_rereads:
+            self._plan_app = self.plan_app_now()
+            self._plan_app_lost = self._plan_app is None
 
     def _focused(self) -> list[dict]:
         """What Space or Return would press: the brain's planned focus and,
@@ -3026,6 +3045,7 @@ class Brain:
             context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
             if not self._client_stale and self.needs_focus(cmd) and self.focus_due():
                 await self.await_focus()  # a focus report for the last line that ran is on its way
+            self._reread_app()
             plan = self._plan(cmd)
             self._focus_at.pop(id(cmd), None)  # read above, before this line was planned
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))

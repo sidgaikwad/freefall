@@ -1809,8 +1809,9 @@ class SessionBrain(Brain):
         # Keys an earlier act holds down turn these lines into chords, as in a turn.
         self._planned_held = set(self.gate.held)
         # A direct batch never read the app at a turn start: its lines keep it
-        # unknown, as on main (no later reading in _plan).
+        # unknown, as on main (no later reading in _plan or _reread_app).
         self._plan_app_lost = True
+        self._app_rereads = False
         # No task text stands behind these lines (gate.assess, `untasked`);
         # cleared when the batch ends.
         self.gate.untasked = untasked
