@@ -453,7 +453,7 @@ class WakeListener:
             await self._listen()
 
     async def _is_mine(self, piece: _Piece, heard: Heard | None) -> bool:
-        if self._mine is None or (heard is not None and heard.request == "stop"):
+        if self._mine is None or (heard is not None and is_stop(heard.request)):
             return True
         return await self._mine(piece.pcm)
 

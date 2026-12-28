@@ -506,9 +506,16 @@ def test_other_talk_is_never_compared():
     assert asked == []
 
 
-def test_anybody_can_say_stop():
-    r, _ = one_voice("Friday stop", mine=False)
-    assert r.requests == ["stop"]
+@pytest.mark.parametrize("said", ["Friday stop", "Friday, stop.", "Friday Stop It", "Friday, please stop!"])
+def test_anybody_can_say_stop(said):
+    r, _ = one_voice(said, mine=False)
+    assert len(r.requests) == 1 and "stop" in r.requests[0].lower()
+
+
+@pytest.mark.parametrize("said", ["Friday, stop the music and open Mail", "Friday, stop by the shop page"])
+def test_a_request_that_only_begins_with_stop_is_not_a_stop(said):
+    r, _ = one_voice(said, mine=False)
+    assert r.requests == [] and r.events == []
 
 
 def test_after_the_users_friday_another_voice_does_not_take_the_turn():

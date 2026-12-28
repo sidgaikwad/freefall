@@ -117,7 +117,7 @@ class VoiceModel:
 # holds little of a voice, so it is judged mildly. Measured with 12 voices,
 # clean and in noise, on the microphone they were learned with and another.
 _SHORT_S, _LONG_S = 0.6, 1.3
-_SHORT, _LONG = 0.22, 0.38
+_SHORT, _LONG = 0.22, 0.42
 _LOWEST = 0.30  # for a voice that varies a lot, still far above strangers (about 0.15)
 
 
