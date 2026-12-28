@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from .tlds import TLDS
 
@@ -38,9 +38,32 @@ FILE_APPS = frozenset(
     }
 )  # fmt: skip
 MAX_LINK_CHARS = 200  # the Mac app's limit for a link (OpenTarget.linkURL)
+# `open "claude code: MESSAGE"`: a new session in the Claude app with the message
+# written in it, not sent. "Cloud code" is how speech recognition writes it. The
+# planner never writes the link itself: every other link of that app is refused.
+_CODE_SESSION = re.compile(r"\s*cl(?:aude|oud)[ -]code(?: session)?\s*:(.*)", re.I | re.S)
+CODE_SESSION_LINK = "claude://code/new"
+MAX_CODE_MESSAGE_CHARS = 2000
+MAX_CODE_LINK_CHARS = 8000  # the Mac app's limit (OpenTarget.maxCodeSessionChars)
+CODE_REFUSED = f"open_invalid_message: a Claude Code message is plain text of up to {MAX_CODE_MESSAGE_CHARS} characters"
 REFUSED = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft"
 PATH_REFUSED = "open_path_refused: open a folder on this computer, not a program, a network share or a device"
 INVALID = "open_invalid_url: check the address and encode spaces as %20"
+
+
+def code_message(name: str) -> str | None:
+    """The message for a new Claude Code session, "" for an empty one; None
+    when `name` is anything else."""
+    m = _CODE_SESSION.fullmatch(name)
+    return None if m is None else m[1].strip()
+
+
+def code_session_link(message: str) -> str | None:
+    """None: too long, or with control characters."""
+    if len(message) > MAX_CODE_MESSAGE_CHARS or not message.replace("\n", " ").isprintable():
+        return None
+    link = CODE_SESSION_LINK + ("?q=" + quote(message, safe="") if message else "")
+    return link if len(link) <= MAX_CODE_LINK_CHARS else None
 
 
 def instant_link(name: str) -> str | None:

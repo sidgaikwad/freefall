@@ -2119,6 +2119,7 @@ class Session:
 
     # ------------------------------------------------------- instant commands
     INSTANT_ERRORS = {
+        "open_invalid_message": "the message for Claude Code is too long or not plain text",
         "open_scheme_refused": "only HTTP, HTTPS and mailto drafts are supported",
         "open_invalid_url": "check the link or mail address",
         "open_not_found": "no app or folder by that name",

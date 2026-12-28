@@ -55,7 +55,7 @@ from ..decide import base as dq
 from ..decide.base import Decider
 from ..decide.local import BACKS_OUT
 from ..instant import is_browser
-from ..open_links import SCHEME
+from ..open_links import CODE_SESSION_LINK, SCHEME
 from ..providers.base import (
     BLIP_WAIT_S,
     Message,
@@ -645,6 +645,10 @@ COMMIT_TASK = re.compile(
 # first pixel click with no table and nothing typed asks (`Brain._task_commit`).
 # The first match wins: a reply before a send ("send a reply").
 TASK_COMMIT_ASK = "This task will "
+# A new Claude Code session (`open "claude code: ..."`, _code_session_verdict).
+CLAUDE_APP = "Claude"
+SEND_CODE_ASK = "Send this message to Claude Code"
+CODE_COMMITS = re.compile(r"\b(start|run|queue|allow\w*|approve\w*|accept\w*|yes|confirm|continue|proceed|ok)\b", re.I)
 COMMIT_KINDS = (
     (re.compile(r"\b(reply|replies|respond|répondre|réponds|responder|antworte)\b", re.IGNORECASE), "send a reply"),
     (re.compile(r"\b(forward|transférer|reenviar|weiterleiten)\b", re.IGNORECASE), "forward a message"),
@@ -1144,6 +1148,7 @@ class Brain:
         self._stroke_points = 0
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._code_session = False  # this task opened a new Claude Code session (_code_session_verdict)
         # Every input line this run sent to the executor, with its result:
         # whether a task only opened apps (Session.front_after_open_only).
         self.acted: list[tuple[Command, ExecResult]] = []
@@ -3005,8 +3010,11 @@ class Brain:
         else:
             verdict = await self._finalize(
                 cmd,
-                self._blind_commit_verdict(
-                    cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, await assessment), sends)
+                self._code_session_verdict(
+                    cmd,
+                    self._blind_commit_verdict(
+                        cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, await assessment), sends)
+                    ),
                 ),
             )
         timing.extra["verdict"] = verdict.action
@@ -3101,7 +3109,12 @@ class Brain:
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(
                 cmd,
-                self._blind_commit_verdict(cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, again), sends)),
+                self._code_session_verdict(
+                    cmd,
+                    self._blind_commit_verdict(
+                        cmd, self._resend_verdict(cmd, self._secure_focus_asks(cmd, again), sends)
+                    ),
+                ),
             )
             if cmd.verb in ("type", "el_type"):
                 remember_typed(cmd.args.get("text"), typed_kind(verdict.reason))
@@ -3227,7 +3240,8 @@ class Brain:
         if cmd.verb == "open" and res.error is None:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
-                self._opened = None
+                self._code_session = cmd.args["text"].startswith(CODE_SESSION_LINK) or self._code_session
+                self._opened = CLAUDE_APP if cmd.args["text"].startswith(CODE_SESSION_LINK) else None
                 self._last_open_url = (open_address(cmd.args["text"]), self.clock.now())
             else:
                 self._opened = res.opened_app or cmd.args["text"]
@@ -4351,6 +4365,33 @@ class Brain:
             # keep that reason first, it is the stronger one.
             return replace(v, action="confirm", reason=f"{v.reason}; {reason}")
         return Verdict("confirm", reason, v.risk, v.decision_ms, v.backend, force=True)
+
+    def _code_session_verdict(self, cmd: Command, v: Verdict) -> Verdict:
+        """A task that opened a new Claude Code session with a message in it
+        asks before that message goes, whatever the score and the
+        confirmations setting: it starts another agent on this computer. In
+        the Claude app that is every Return and every click that may press
+        Send, or that nothing names. It holds for the rest of the task, so
+        Freefall never answers for the user when Claude Code asks to run
+        something. Opening the session sends nothing, so a risk score alone
+        (a task that says "send") does not ask there too."""
+        opens = cmd.verb == "open" and cmd.args["text"].startswith(CODE_SESSION_LINK)  # as sent, never as written
+        if opens and v.action == "confirm" and not v.force:
+            return replace(v, action="allow")
+        if not self._code_session or v.action == "deny":
+            return v
+        front = self.frontmost_app()
+        if front and not same_app(CLAUDE_APP, front):
+            return v
+        a = cmd.args
+        if cmd.verb in ("click", "double", "el_press"):
+            els = [a.get("element")] if cmd.verb == "el_press" else self._gate_hits(a["x"], a["y"]) if "x" in a else []
+            names = [n for el in els if isinstance(el, dict) for n in element_names(el)]
+            goes = not names or any(SEND_TARGET.search(n) or CODE_COMMITS.search(n) for n in names)
+        else:
+            keys = {a.get("key")} | set(a.get("keys", ())) if cmd.verb in ("press", "hold") else set()
+            goes = presses_return(cmd, self.gate.held) or "space" in keys or self._return_send(cmd, []) is not None
+        return replace(v, action="confirm", reason=SEND_CODE_ASK, force=True) if goes else v
 
     def _blind_commit_verdict(self, cmd: Command, v: Verdict) -> Verdict:
         """A pixel click the gate cannot name asks when it may send, submit

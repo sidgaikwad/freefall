@@ -130,6 +130,7 @@ SYSTEM_PROMPT = _platform_prompt()
 # every mode. The terminal runner has no such command and keeps Spotlight.
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
+- A new Claude Code session ("a claude session", "cloud code": speech recognition often writes cloud) opens in the Claude app on this Mac, never on a website: open "claude code: MESSAGE", with everything the session needs in MESSAGE as plain text, at most 2000 characters. It cannot see this screen or your earlier tasks, so write a list out in full. The message is only written, not sent: look at the next screenshot, and when it is in the message box write press return and then done. What Claude Code asks after that is for the user, never for you.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'

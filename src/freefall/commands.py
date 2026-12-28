@@ -42,7 +42,7 @@ from typing import Any, Union
 
 from . import draw
 from .act.keys import MODIFIERS, normalize_key, parse_combo
-from .open_links import link_error
+from .open_links import CODE_REFUSED, code_message, code_session_link, link_error
 from .typed_text import remember as remember_typed
 
 # Every drawing verb (draw.py); the `ink ` prefix takes any of them.
@@ -437,7 +437,10 @@ def parse_line(
             return bad(f"type text longer than {MAX_TYPE_CHARS} chars")
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
-        if verb == "open":
+        if verb == "open" and (message := code_message(text)) is not None:
+            if code_session_link(message) is None:
+                return bad(CODE_REFUSED)
+        elif verb == "open":
             if not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
                 return bad(f"open needs an app, folder or link (1-{MAX_OPEN_CHARS} printable chars)")
             if error := link_error(text):

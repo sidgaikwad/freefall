@@ -16,7 +16,15 @@ from ..act.quartz import DryRunBackend
 from ..act.events import sync_held
 from ..act.executor import Executor, ExecResult
 from ..brain import loop as loop_mod
-from ..brain.loop import NO_ACKNOWLEDGEMENT, QUESTION_TASK, STOPPED_BEFORE_SEND, TASK_COMMIT_ASK, Brain, global_shortcut
+from ..brain.loop import (
+    NO_ACKNOWLEDGEMENT,
+    QUESTION_TASK,
+    SEND_CODE_ASK,
+    STOPPED_BEFORE_SEND,
+    TASK_COMMIT_ASK,
+    Brain,
+    global_shortcut,
+)
 from ..brain.prompt import BACKGROUND_HINT
 from ..clock import ActionTiming
 from ..commands import (
@@ -31,7 +39,7 @@ from ..commands import (
     quote,
 )
 from ..config import split_spec
-from ..open_links import SCHEME, planner_link
+from ..open_links import SCHEME, code_message, code_session_link, planner_link
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -209,7 +217,9 @@ class WireGate(SafetyGate):
             what = verdict.reason
         # Credentials, a signature, a payment or a second send: say which, it
         # asks even with confirmations off.
-        if verdict.force and verdict.reason != target:
+        if verdict.reason == SEND_CODE_ASK:
+            what = SEND_CODE_ASK
+        elif verdict.force and verdict.reason != target:
             what += f" ({verdict.reason})"
         approved = await s.request(
             key,
@@ -641,13 +651,16 @@ def _host(link: str) -> str:
 
 def as_sent(cmd, front=None):
     """`cmd` as it runs: a planner's `open "youtube.com"` as the https link it
-    means (planner_link), else unchanged. SessionBrain swaps it in after the
+    means (planner_link), `open "claude code: hello"` as the Claude app's link
+    for a new session, else unchanged. SessionBrain swaps it in after the
     risk check read the planner's own line and before the loop records what
     opened: the loop then knows a site opened, not an app called
     "youtube.com" (its done check and its open-again guard read that). The
     repeat guards keep the planner's line (`source`). `front`: the app the
     client reports in front (Finder makes "logo.ai" a file)."""
-    if cmd.verb == "open" and (link := planner_link(cmd.args.get("text", ""), front)):
+    text = cmd.args.get("text", "") if cmd.verb == "open" else ""
+    message = code_message(text)
+    if link := planner_link(text, front) if message is None else code_session_link(message):
         return Command(cmd.verb, {**cmd.args, "text": link}, "open " + quote(link), cmd.index, source=cmd.as_written)
     return cmd
 
