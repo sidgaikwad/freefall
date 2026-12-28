@@ -402,7 +402,7 @@
     },
     "WakeHeard": {
       "x-events": ["wake.heard"], "x-direction": "brain-to-client", "x-swift": "WakeHeard",
-      "description": "Hands-free, for the overlay. listening: the name was said and more is expected. request: text starts as a task. idle: nothing came after the name.",
+      "description": "Hands-free, for the overlay. listening: the name was said, or an answer just ended, and more is expected. request: text starts as a task. idle: nothing came.",
       "type": "object", "additionalProperties": false, "required": ["state"],
       "properties": {"state": {"enum": ["listening", "request", "idle"]}, "text": {"type": "string"}},
       "examples": [{"state": "listening"}, {"state": "request", "text": "open GitHub in Chrome"}, {"state": "idle"}]

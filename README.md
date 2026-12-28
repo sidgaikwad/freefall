@@ -281,7 +281,9 @@ freefall notes remove Mail                                             # or: fre
 
 ### Hands-free: "Friday, ..."
 
-Turn on Hands-free in the menu bar window and say "Friday, open GitHub in Chrome" instead of holding the talk keys. The microphone then stays open (macOS shows its orange dot), and the speech model on this Mac writes down each sentence. Only one that starts with "Friday" or greets it ("hello Friday", "yo, what's up Friday"), or that corrects the task that runs, becomes a request; everything else is dropped at once, never stored and never sent. A sentence about the day ("Friday is fine") is not a request. You can also say only "Friday", wait for the star, and then speak.
+Turn on Hands-free in the menu bar window and say "Friday, open GitHub in Chrome" instead of holding the talk keys. The microphone then stays open (macOS shows its orange dot), and the speech model on this Mac writes down each sentence. Only one that starts with "Friday" or greets it ("hello Friday", "yo, what's up Friday"), or that corrects the task that runs, becomes a request; everything else is dropped at once, never stored and never sent (but see the 10 seconds after an answer, below). A sentence about the day ("Friday is fine") is not a request. You can also say only "Friday", wait for the star, and then speak within 10 seconds.
+
+After an answer you can go on without the name: for 10 seconds from when Friday stops talking, whatever you say next is for it ("and tomorrow?", "yes, open it"), and the star shows that it listens. "Thanks" or "never mind" ends it, and so do 10 quiet seconds. After 10 of these in a row it wants to hear "Friday" once.
 
 While a task runs you can cut in without the name: "no, that's wrong, open the second one", "not that one", "open YouTube instead". The task stops at once and Freefall goes on from there, knowing what you asked for first. "Stop" and "wait" only stop it. For a few seconds after a task, "now open the first one" works too. A new request ("Friday, open Mail") still waits for the task before it. Only sentences that sound like a correction count, so other people talking do not change your task.
 
