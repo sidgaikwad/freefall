@@ -8,8 +8,9 @@
                   speech model on this computer write them down, and passes on
                   what was said to Freefall. Everything else is dropped here.
 
-"Friday" is also a day. It is the name only at the start of a sentence, and not
-when that sentence goes on about the day ("Friday is fine", "Friday night").
+"Friday" is also a day. It is the name only at the start of a sentence, or after
+a greeting ("hello Friday", "yo, what's up Friday"), and not when that sentence
+goes on about the day ("Friday is fine", "Friday night").
 """
 
 from __future__ import annotations
@@ -22,9 +23,21 @@ from dataclasses import dataclass
 from .utterance import clean_transcript, is_stop
 from .vad import EnergyVAD
 
-NAME = "friday"
+# With the ways a speech model may spell it.
+_NAME = re.compile(r"fr(?:i|y|ie|ye|ee|ei|ai|ey)[-‑]?d(?:ay|ey|ai)")
 # Said before the name without changing it ("um, Friday, open Mail").
-_FILLERS = frozenset("so um uh uhm er hmm oh well and now please yes yeah".split())
+_FILLERS = frozenset("so um uh uhm er hmm oh well and now please yes yeah ya yep".split())
+# Greetings before the name, also as Parakeet wrote them down: "hello Friday"
+# came back as "low Friday", "yo, what's up Friday" as "Joe, what's up Friday",
+# "what's a Friday" and "what's your pee Friday".
+_HAIL = re.compile(
+    r"(?:(?:hello|hallo|halo|helo|low|hi|hiya|hey|yo|howdy|excuse me|good (?:morning|afternoon|evening)"
+    r"|(?:joe? )?(?:what )*(?:what's|whats|what is) (?:up|upp|app)|(?:what )*what's (?:a|your p\w{0,2})"
+    r"|wassup|sup"
+    r"|how are you(?: doing)?|how's it going|(?:are )?you there|are you (?:awake|listening)|wake up)(?: |$))+"
+)
+# Agreeing with someone is not calling: "okay, Friday, at five".
+_OKAYS = frozenset("ok okay alright right listen".split())
 # After "Friday": the sentence is about the day.
 _DAY = frozenset(
     "is isn't was wasn't will won't would should could can might must has had does works worked sounds seems looks "
@@ -32,6 +45,8 @@ _DAY = frozenset(
     "than when but because so next last i i'm i'll we we're he she they it it's its that's prayer prayers meeting "
     "meetings deadline sale sales plans".split()
 )
+# What still makes it the day after a greeting and "Friday," ("hello, Friday, at five").
+_TIMES = frozenset("night morning evening afternoon noon at and or to through till until after before".split())
 _MODALS = frozenset("will would could can".split())  # "Friday, can you ..." asks Freefall
 _WANTS = frozenset("want need would".split())  # "Friday, I want ..." too
 # A request that stops on one of these goes on after the pause.
@@ -64,7 +79,8 @@ _WRONG = re.compile(
 _THE_ONE = re.compile(r"(?:the|that|this) (?:\w+ )?ones?(?= |$)")
 _SENTENCE_END = re.compile(r"[.?!…。？！]")
 _AFTER_NAME = " \t\n,.:;!?…-–—"
-_WORD = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
+_PAUSES = frozenset(",.:;!?…-–—")
+_WORD = re.compile(r"fr[iy]e?[-‑]day\b|[^\W_]+(?:['’][^\W_]+)*", re.I)
 
 
 @dataclass(frozen=True)
@@ -87,11 +103,21 @@ def _says_something(text: str) -> bool:
     return any(w not in _FILLERS for w, *_ in _words(text))
 
 
-def _about_the_day(rest: list[str]) -> bool:
+def _calls(before: list[str]) -> tuple[bool, bool]:
+    """Whether the name may follow these words, the start of its sentence, and
+    whether they greet it."""
+    said = " ".join(w for w in before if w not in _FILLERS and w not in _OKAYS)
+    hails = _HAIL.fullmatch(said) is not None
+    return not said or hails, hails
+
+
+def _about_the_day(rest: list[str], greeted: bool = False) -> bool:
     if not rest:
         return False
     if rest[0][0].isdigit():
         return True
+    if greeted:  # "hello Friday, is it going to rain?"
+        return rest[0] in _TIMES
     if rest[0] in _MODALS and rest[1:2] == ["you"]:
         return False
     if rest[0] == "i" and rest[1:2] and rest[1] in _WANTS:
@@ -103,11 +129,17 @@ def parse(text: str) -> Heard | None:
     """None: not said to Freefall."""
     words = _words(text)
     said = [w for w, *_ in words]
-    begins = True  # a sentence starts here
+    first = 0  # where the sentence starts
     for i, (word, start, end) in enumerate(words):
-        begins = i == 0 or bool(_SENTENCE_END.search(text[words[i - 1][2] : start])) or (begins and said[i - 1] in _FILLERS)
-        if word == NAME and begins and not _about_the_day(said[i + 1 :]):
+        if i and _SENTENCE_END.search(text[words[i - 1][2] : start]):
+            first = i
+        if not _NAME.fullmatch(word):
+            continue
+        begins, hails = _calls(said[first:i])
+        if begins and not _about_the_day(said[i + 1 :], hails and text[end : end + 1] in _PAUSES):
             rest = text[end:].lstrip(_AFTER_NAME).rstrip()
+            if _after_name(rest) is not None and (again := parse(rest)) is not None:
+                return again  # called twice: "hello Friday, yeah, what's up Friday"
             alone = _words(rest)
             if len(alone) == 1 and alone[0][0] in _STOPS:
                 rest = "stop"
@@ -155,9 +187,10 @@ def cut_in(text: str, turn: str, named: bool = False) -> Heard | None:
 def _after_name(text: str) -> str | None:
     """The words after the name when `text` begins with it, also the ones
     `parse` takes for talk about the day ("Friday, that's wrong")."""
-    for word, _, end in _words(text):
-        if word not in _FILLERS:
-            return text[end:].lstrip(_AFTER_NAME) if word == NAME else None
+    words = _words(text)
+    for i, (word, _, end) in enumerate(words):
+        if _NAME.fullmatch(word):
+            return text[end:].lstrip(_AFTER_NAME) if _calls([w for w, *_ in words[:i]])[0] else None
     return None
 
 
@@ -172,7 +205,7 @@ def _read(text: str, turn: str) -> Heard | None:
 def _other_talk(text: str) -> bool:
     """The start of a sentence that does not begin with the name."""
     said = [w for w, *_ in _words(text)]
-    return len(said) >= 3 and NAME not in said[:3]
+    return len(said) >= 3 and not any(_NAME.fullmatch(w) for w in said[:3]) and not _calls(said)[0]
 
 
 def goes_on(request: str) -> bool:

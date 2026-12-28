@@ -281,7 +281,7 @@ freefall notes remove Mail                                             # or: fre
 
 ### Hands-free: "Friday, ..."
 
-Turn on Hands-free in the menu bar window and say "Friday, open GitHub in Chrome" instead of holding the talk keys. The microphone then stays open (macOS shows its orange dot), and the speech model on this Mac writes down each sentence. Only one that starts with "Friday", or that corrects the task that runs, becomes a request; everything else is dropped at once, never stored and never sent. A sentence about the day ("Friday is fine") is not a request. You can also say only "Friday", wait for the star, and then speak.
+Turn on Hands-free in the menu bar window and say "Friday, open GitHub in Chrome" instead of holding the talk keys. The microphone then stays open (macOS shows its orange dot), and the speech model on this Mac writes down each sentence. Only one that starts with "Friday" or greets it ("hello Friday", "yo, what's up Friday"), or that corrects the task that runs, becomes a request; everything else is dropped at once, never stored and never sent. A sentence about the day ("Friday is fine") is not a request. You can also say only "Friday", wait for the star, and then speak.
 
 While a task runs you can cut in without the name: "no, that's wrong, open the second one", "not that one", "open YouTube instead". The task stops at once and Freefall goes on from there, knowing what you asked for first. "Stop" and "wait" only stop it. For a few seconds after a task, "now open the first one" works too. A new request ("Friday, open Mail") still waits for the task before it. Only sentences that sound like a correction count, so other people talking do not change your task.
 
