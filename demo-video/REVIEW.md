@@ -1,23 +1,25 @@
 # Review: Friday plans a trip to Paris
 
-**Calls made.** One task only, told as a conversation: 32 real steps, Google Flights, Google Hotels, Google Calendar and Notes. The screen is always the real recording. Only what is around it is made: the glass slab, the light, the glass bar, the titles and the glass name.
+**Second version.** The first one had a neon background, a 3D glass slab, tilted screens, a step counter and a huge glass name. The user said it looked too AI and too big. All of that is gone.
+
+**What it follows now.** Real demos of Mac apps, watched frame by frame: OpenAI "Introducing Skydive", "Hi, Sky", Linear Agent, Raycast, Wispr Flow, Screen Studio 4. What they share: the real screen, flat; a calm background; small text, one line at a time; a zoom only where something must be read; a small name at the end.
+
+**Calls made.**
+- The screen fills the film from edge to edge. The background is the desktop's own wallpaper.
+- One zoom, 1.25 times, where the browser window just fills the width. Eight times in and out, one second each, still in between. The opening goes to 1.5 for her bar.
+- Captions sit under her bar, on the wallpaper. They cover part of the browser only while the note is shown.
+- No effects except soft clicks and typing where she clicks and types.
 
 **Changed from the raw recording.**
 - Waits are shortened, and the film says so at the start.
 - A few moments are cut out: where Friday asked for Allow, and where a first try went wrong.
-- Private things are filled in: other calendar events, the account's name and picture.
-- The three cards in "look up my flights and my hotel" are stills from the same recording.
+- Private things are filled in: other calendar events, the account's name and picture, the extension icons.
+- The screen is 16:10 and the film 16:9, so 52 points of wallpaper are continued on each side (`tools/edges.py`). Nothing of an app is made up.
 
-**Measured.** `hyperframes check` has no errors. Frames taken twice are identical. The text in the footage was read twice a second and shows no names, emails or other events. Loudness and peak were measured on the finished file.
+**Measured.** `hyperframes check`: no errors, no warnings.
 
-**Only looked at, not measured.** Camera framing and pacing, on stills.
+**Nobody has listened to it.** The mix was measured, not heard.
 
-**Nobody has listened to it.** The words were read back by a speech recogniser; the mix was measured, not heard.
+**Weakest shot.** The ninth request, about ten seconds long: the calendar stands still while it is spoken.
 
-**Warnings kept.**
-- 30 captions with blurred glass behind them: the finished file was looked at from start to end for black frames.
-- The step number 16 is on screen for a third of a second: that is how fast she took the step.
-
-**Weakest shot.** The first sentence: the desktop is empty until the browser opens, so it is mostly wallpaper and her small bar.
-
-**Rebuild.** `tools/edit.py`, `tools/build.py`, `tools/sound.py`, in that order, then `hyperframes render`.
+**Rebuild.** `tools/edges.py`, `tools/edit.py`, `tools/build.py`, `tools/sound.py`, in that order, then `hyperframes render`. `edges.py` needs numpy (Freefall's own `.venv` has it).
