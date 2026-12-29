@@ -18,7 +18,7 @@ cut = 48 + 32 * loops - body                                      # what is left
 bars = int(cut // 2) * 2; rest = cut - bars
 parts = [(rest, 48)] + [(16, 48)] * loops; parts[-1] = (16 + bars, 48) if bars < 32 else parts[-1]; parts.append((48, 61))
 g = ''.join(f'[0:a]atrim={a:.4f}:{b:.4f},asetpts=PTS-STARTPTS,afade=t=in:d=0.004[p{i}];' for i, (a, b) in enumerate(parts))
-g += ''.join(f'[p{i}]' for i in range(len(parts))) + f'concat=n={len(parts)}:v=0:a=1,aresample=48000,volume=0.50,afade=t=in:d=0.6[m];'
+g += ''.join(f'[p{i}]' for i in range(len(parts))) + f'concat=n={len(parts)}:v=0:a=1,aresample=48000,volume=0.42,afade=t=in:d=0.6[m];'
 g += '[1:a][2:a]amix=2:normalize=0,volume=1.75,apad[k];[m][k]sidechaincompress=threshold=0.02:ratio=5:attack=60:release=650:makeup=1[d];[d]apad,atrim=0:' + f'{D},afade=t=out:st={D - .5}:d=0.5[o]'
 ff('-i', 'recording/track.mp3', '-i', A + 'you.wav', '-i', A + 'friday.wav', '-filter_complex', g, '-map', '[o]', '-ar', 48000, A + 'music.wav')
 print('you', lufs(A + 'you.wav'), 'friday', lufs(A + 'friday.wav'), 'music', lufs(A + 'music.wav'), 'parts', parts)
