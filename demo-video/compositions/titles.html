@@ -3,17 +3,20 @@
   <head><meta charset="UTF-8" /></head>
   <body>
     <template id="titles-template">
-      <div id="root" data-composition-id="titles" data-start="0" data-duration="154.54" data-width="1920" data-height="1080">
+      <div id="root" data-composition-id="titles" data-start="0" data-duration="149.44" data-width="1920" data-height="1080">
         <style>@font-face{font-family:'Inter Film';src:url('assets/fonts/inter-latin.woff2') format('woff2');font-weight:100 900}
 #root{position:absolute;inset:0;width:1920px;height:1080px;overflow:hidden;font-family:'Inter Film',Inter,sans-serif;color:#fff}
-.t{position:absolute;left:0;right:0;text-align:center;letter-spacing:-.045em;font-weight:620;font-size:124px;line-height:1.04}
-.t b{display:inline-block;font-weight:inherit;opacity:0} #t1,#t2{top:690px} #t3{top:762px;font-size:84px} #t4{opacity:0;top:884px;font-size:36px;font-weight:480;letter-spacing:-.016em;color:rgba(224,240,252,.82)}</style>
-        <div class="t" id="t1"><b>This</b> <b>is</b> <b>Friday.</b></div>
-        <div class="t" id="t2"><b>You</b> <b>talk.</b> <b>She</b> <b>works</b> <b>your</b> <b>Mac.</b></div>
-        <div class="t" id="t3"><b>Just</b> <b>say</b> <b>the</b> <b>name.</b></div>
-        <div class="t" id="t4">2 flights, 1 hotel, 3 calendar events and a plan for every day, from one conversation.</div>
-        <script>(()=>{const tl=gsap.timeline({paused:true});const inn=(s,t,g=.07)=>tl.fromTo(s,{opacity:0,y:64,filter:'blur(12px)'},{opacity:1,y:0,filter:'blur(0px)',duration:.8,ease:'power4.out',stagger:g},t),out=(s,t)=>tl.to(s,{opacity:0,y:-54,filter:'blur(10px)',duration:.36,ease:'power3.in',stagger:.03},t);
-tl.set('.t b,#t4',{opacity:0},0);inn('#t1 b',.6);out('#t1 b',1.95);inn('#t2 b',2.15,.055);out('#t2 b',3.85);inn('#t3 b',149.236);inn('#t4',149.986);tl.to('#t3 b,#t4',{opacity:0,duration:.6,ease:'none'},153.86);window.__timelines=window.__timelines||{};window.__timelines['titles']=tl})()</script>
+.t{position:absolute;left:0;right:0;text-align:center;opacity:0}
+.a{font-size:52px;font-weight:560;letter-spacing:-.025em} .b{font-size:28px;font-weight:460;letter-spacing:-.01em}
+#t1{top:470px} #t2{top:548px} #t3{top:1028px}
+#t4{top:474px;display:flex;justify-content:center;align-items:center;gap:20px;font-size:76px;font-weight:600;letter-spacing:-.035em} #t4 img{width:52px;height:52px} #t5{top:582px}</style>
+        <div class="t a" id="t1">This is Friday.</div>
+        <div class="t b" id="t2">She works your Mac when you ask her to.</div>
+        <div class="t b" id="t3">Real screen recording. Waits are shortened.</div>
+        <div class="t" id="t4"><img src="assets/img/star.svg" alt="" /><span>Friday</span></div>
+        <div class="t b" id="t5">Just say her name.</div>
+        <script>(()=>{const tl=gsap.timeline({paused:true});const on=(s,t)=>tl.to(s,{opacity:1,duration:.4,ease:'none'},t),off=(s,t)=>tl.to(s,{opacity:0,duration:.3,ease:'none'},t);
+on('#t1',.1);on('#t2,#t3',.5);off('#t1,#t2,#t3',3.2);on('#t4',145.536);on('#t5',146.236);window.__timelines=window.__timelines||{};window.__timelines['titles']=tl})()</script>
       </div>
     </template>
   </body>
