@@ -16,7 +16,7 @@
 - Private things are filled in: other calendar events, the account's name and picture, the extension icons.
 - The screen is 16:10 and the film 16:9, so 52 points of wallpaper are continued on each side (`tools/edges.py`). Nothing of an app is made up.
 
-**Measured.** `hyperframes check`: no errors, no warnings.
+**Measured on the finished file.** 1920x1080, 30 fps, 2 min 29 s, -16.1 LUFS, peak -2.8 dB, no black frames. Its text was read twice a second: no names, emails or other events. A speech recogniser heard every line. `hyperframes check`: no errors, no warnings.
 
 **Nobody has listened to it.** The mix was measured, not heard.
 
