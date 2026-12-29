@@ -5,7 +5,7 @@ Every segment is (name, from, to, speed) in seconds of the recording: the order 
 only the waits are shortened. Private things (profile, other calendar events, the owner's name) are filled in."""
 import json, os, subprocess, sys
 os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-R = 'recording/'; INTRO = 4.7; Q = 1.07
+R = 'recording/'; INTRO = 3.4; Q = 1.07
 SEG = [
  ('ask1', 4.344, 12.9, Q), ('open', 15.3, 18.9, 1), ('list', 25.0, 29.0, 1),
  ('ask2', 44.3, 51.0, Q), ('pick', 54.7, 57.6, 1.2), ('back', 61.5, 67.2, 1),
@@ -21,7 +21,7 @@ SEG = [
 start, t = {}, INTRO
 for n, a, b, s in SEG: start[n] = t; t += (b - a) / s
 END = t
-SEG.append(('tail', 959.6, 961.7, 1)); start['tail'] = END          # behind the ending, while the screen flies away
+SEG.append(('tail', 959.6, 961.7, 1)); start['tail'] = END          # under the fade to the empty desktop
 seg = {n: (a, b, s) for n, a, b, s in SEG}
 def at(n, src): a, b, s = seg[n]; return start[n] + (src - a) / s
 
@@ -73,13 +73,15 @@ print(f'film body ends at {END:.1f} s'); print({k: round(v, 2) for k, v in start
 if '--audio' in sys.argv: sys.exit()
 
 # What gets filled in from the pixels around it: x, y, w, h in points of the screen, and when (recording seconds).
-P = [(1086, 105, 270, 36, 15.78, 999), (120, 66, 78, 29, 15.78, 999), (1337, 153, 50, 52, 15.78, 999),
+P = [(1086, 105, 270, 36, 15.78, 999), (1337, 153, 50, 52, 15.78, 999),
      (264, 154, 76, 32, 881.03, 999),
      (203, 625, 138, 28, 629, 638), (203, 625, 138, 28, 677, 685.3), (203, 625, 138, 28, 702, 705.8)]
 for a, b in [(638.1, 660), (685.4, 688), (706, 708)]:      # this week's calendar, with other events in it
     P += [(x, y, w, h, a, b) for x, y, w, h in [(352, 341, 153, 40), (828, 292, 154, 28), (986, 292, 154, 52), (986, 377, 154, 29), (986, 617, 154, 29)]]
 P += [(x, y, w, h, 726, 734) for x, y, w, h in [(352, 340, 153, 16), (511, 292, 153, 28), (986, 319, 154, 25), (1145, 319, 154, 25), (986, 352, 154, 28)]]
 P += [(x, y, w, h, 736, 868) for x, y, w, h in [(352, 316, 153, 113), (669, 292, 153, 28), (986, 352, 154, 28), (986, 592, 154, 28)]]
+for n in ('left', 'right'):                                 # the two strips of wallpaper from edges.py, in the recording's own colours
+    run('ffmpeg', '-v', 'error', '-y', '-loop', '1', '-i', f'assets/img/edge-{n}.png', '-t', '60', '-r', '30', '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', '-colorspace', 'bt709', '-c:v', 'libx264', '-crf', '4', f'recording/edge-{n}.mp4')
 jobs = []
 for i, (n, a, b, s) in enumerate(SEG):
     v = []
@@ -88,10 +90,10 @@ for i, (n, a, b, s) in enumerate(SEG):
             on = '' if t0 <= a and t1 >= b else f":enable='between(t,{max(0, t0 - a):.2f},{t1 - a:.2f})'"
             v.append(f'delogo=x={x * 2}:y={y * 2}:w={w * 2}:h={h * 2}{on}')
     if n == 'week': v.append('drawbox=x=1981:y=1184:w=291:h=56:color=0x529ecf:t=fill')   # another event inside the flight's own block
-    v += ['crop=3024:1700:0:100', f'setpts=(PTS-STARTPTS)/{s}', 'fps=30', 'scale=2560:1440:flags=lanczos', 'format=yuv420p']
+    v += [f'setpts=(PTS-STARTPTS)/{s}', 'fps=30', 'format=yuv420p', 'pad=3232:1964:104:0[m];[m][1:v]overlay=0:0[l];[l][2:v]overlay=3128:0', 'crop=3232:1818:0:86', 'scale=2880:1620:flags=lanczos', 'format=yuv420p[o]']
     n_f = round((start[n] - INTRO + (b - a) / s) * 30) - round((start[n] - INTRO) * 30)
-    jobs.append(['ffmpeg', '-v', 'error', '-y', '-hwaccel', 'videotoolbox', '-ss', f'{a:.3f}', '-t', f'{b - a + .3:.3f}', '-i', R + 'trip.mov', '-vf', ','.join(v),
-                 '-frames:v', str(n_f), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-g', '15', f'assets/footage/s{i:02d}.mp4'])
+    jobs.append(['ffmpeg', '-v', 'error', '-y', '-hwaccel', 'videotoolbox', '-ss', f'{a:.3f}', '-t', f'{b - a + .3:.3f}', '-i', R + 'trip.mov', '-i', 'recording/edge-left.mp4', '-i', 'recording/edge-right.mp4',
+                 '-filter_complex', '[0:v]' + ','.join(v), '-map', '[o]', '-frames:v', str(n_f), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-g', '15', f'assets/footage/s{i:02d}.mp4'])
 for k in range(0, len(jobs), 5):
     ps = [subprocess.Popen(j, stderr=subprocess.PIPE, text=True) for j in jobs[k:k + 5]]
     for p in ps:
@@ -100,7 +102,6 @@ for k in range(0, len(jobs), 5):
 open('assets/footage/list.txt', 'w').write(''.join(f"file 's{i:02d}.mp4'\n" for i in range(len(SEG))))
 run('ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-i', 'assets/footage/list.txt', '-c', 'copy', '-movflags', '+faststart', 'assets/footage/screen.mp4')
 for i in range(len(SEG)): os.remove(f'assets/footage/s{i:02d}.mp4')
-for k, (x, y, w, h), n, src in [('flights', (232, 210, 1050, 649), 'selh', 113.5), ('hotel', (424, 208, 580, 358), 'merch', 588.6), ('calendar', (668, 206, 642, 397), 'week', 729.5)]:
-    z = 2560 / 1512; run('ffmpeg', '-v', 'error', '-y', '-ss', f'{at(n, src) - INTRO:.2f}', '-i', 'assets/footage/screen.mp4', '-frames:v', '1', '-vf', f'crop={w * z:.0f}:{h * z:.0f}:{x * z:.0f}:{(y - 50) * z:.0f},scale=1340:828:flags=lanczos', f'assets/img/{k}.png')
 print('screen.mp4', dur('assets/footage/screen.mp4'), 'expected', round(END + 2.1 - INTRO, 2))
-run('ffmpeg', '-v', 'error', '-y', '-i', 'assets/footage/screen.mp4', '-frames:v', '1', '-q:v', '3', 'assets/img/first.jpg')   # what the glass shows before the footage starts
+for n, x in (('desk', ''), ('desk-end', 'delogo=x=1172:y=388:w=32:h=44,')):      # the empty desktop: the opening, and the ending without the mouse
+    run('ffmpeg', '-v', 'error', '-y', '-i', 'assets/footage/screen.mp4', '-frames:v', '1', '-vf', x + 'scale=in_color_matrix=bt709:out_color_matrix=bt601:out_range=pc,format=yuvj444p', '-q:v', '2', f'assets/img/{n}.jpg')
