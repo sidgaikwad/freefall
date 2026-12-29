@@ -17,7 +17,7 @@ import json
 import pytest
 from brain_host import as_brain_host
 from test_elements import client, payload
-from test_server import send
+from test_server import frame, send
 
 import freefall.server.dispatch as dispatch
 from freefall.providers.fake import FakeProvider
@@ -26,6 +26,7 @@ ADDRESS = {"role": "AXTextField", "title": "Address and search bar"}
 MESSAGE = {"role": "AXTextArea", "title": "Message #general"}
 EMAIL = {"role": "AXTextField", "title": "Email address"}
 PAGE = {"role": "AXWebArea", "title": "New Tab"}
+RESULT = {"n": 1, "role": "AXLink", "title": "Gaming channels", "x": 40, "y": 40, "w": 200, "h": 20}
 LAG, REPORT_AT, SETTLED = 0.2, 0.25, 0.5  # the real 1.2, 1.5 and 1.8 s, shorter
 
 ONE_LINE = 'press cmd+l\ntype "gaming category channel\\n"\ndone "searched"\n'
@@ -65,6 +66,9 @@ async def replay(monkeypatch, script, focus, *, settles=True, before=PAGE):
                     for c in data["cmds"]:
                         ran.append(c["line"])
                         await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                        if c["line"] == "press return":  # the results page: a done needs a change to show for it
+                            await ws.send(frame(18, "navy"))
+                            await send(ws, "ax.elements", **payload(RESULT, table="t2", seq=18))
                         if not c["line"].startswith("wait") and focus is not None:
                             early = dict(before, after_cmd=c["cmd_id"])
                             await send(ws, "client.state", held=[], frontmost_app="FixtureApp", ax_focus=early)

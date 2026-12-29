@@ -7,7 +7,7 @@ use freefall_client_core::backend::{AxAction, Input};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
-use freefall_client_core::privacy::{self, AxNode, CaptureScope, TargetBinding};
+use freefall_client_core::privacy::{self, AxNode, CaptureScope, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
@@ -298,6 +298,9 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
         brain.expect("confirm.reply"),
         json!({"confirm_id": "k1", "approved": false})
     );
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();
     assert_eq!(
@@ -305,6 +308,55 @@ fn confirmations_are_denied_and_queries_never_read_other_apps() {
         json!({"query_id": "q1", "app": null, "elements": []})
     );
     assert!(h.ax_reads.borrow().is_empty());
+}
+
+#[test]
+fn private_query_maps_target_windows_from_the_last_frame() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    brain.say("ax.query", json!({"query_id": "before"}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("ax.result"),
+        json!({"query_id": "before", "app": "FixtureApp", "elements": []})
+    );
+
+    let visible = |owner, rect| WindowInfo {
+        owner,
+        rect,
+        on_screen: true,
+    };
+    *h.windows.borrow_mut() = vec![
+        visible(APP, [-20.0, 100.0, 120.0, 50.0]),
+        visible(APP, [552.0, 230.0, 80.0, 54.0]),
+        visible(TargetBinding { pid: 7, start_time: 1 }, [200.0, 120.0, 80.0, 80.0]),
+        visible(TargetBinding { start_time: 2, ..APP }, [320.0, 120.0, 80.0, 80.0]),
+    ];
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    let meta = brain.expect("media.frame.meta");
+    assert_eq!(meta["windows"], 2);
+    assert_eq!(meta["region"], json!([0.0, 92.0, 640.0, 200.0]));
+    brain.expect("ax.elements");
+
+    // A refused capture and a subsequent move cannot change the frame already sent.
+    h.windows.borrow_mut().clear();
+    assert!(!c.capture_once().unwrap());
+    assert!(brain.expect("client.state")["frames_held"].is_string());
+    *h.windows.borrow_mut() = vec![visible(APP, [100.0, 100.0, 800.0, 500.0])];
+    brain.say("ax.query", json!({"query_id": "q1", "app": "Other"}));
+    c.pump(T).unwrap();
+    let res = brain.expect("ax.result");
+    assert_eq!(res["frame"], json!([1280, 800]));
+    assert_eq!(res["windows"], json!([[0, 32, 200, 200], [1104, 552, 160, 216]]));
+
+    assert!(c.capture_once().unwrap());
+    assert!(brain.expect("client.state").get("frames_held").is_none());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    assert_eq!(brain.expect("ax.elements")["unchanged"], true);
+    brain.say("ax.query", json!({"query_id": "q2"}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("ax.result")["windows"], json!([[12, 12, 1255, 776]]));
 }
 
 #[test]
@@ -917,12 +969,38 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
+    // The shared app itself is open while its bound process runs (real-set run:
+    // the refusal sent the planner around an app that was already there).
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[0]["observed"], json!({"via": "already-open"}));
+    // Once it exits, the open says so instead.
+    h.alive.borrow_mut().clear();
+    let r = command(&mut brain, &mut c, open("FixtureApp", "background"));
     assert_eq!(
         r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
+        json!("target_exited: target exited or its pid was reused")
     );
     assert!(h.posted.borrow().is_empty());
+    // A live process with no window on screen (a closed Store app kept
+    // suspended) is not open either.
+    let quiet = TargetBinding {
+        pid: 99,
+        start_time: 99,
+    };
+    let (mut c, mut brain, h) = session_with(Mode::Background, true, |cfg| {
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: quiet,
+            name: "FixtureApp".into(),
+        }
+    });
+    h.alive.borrow_mut().insert(99, 99);
+    let r = command(&mut brain, &mut c, open("FixtureApp", "background"));
+    assert_eq!(
+        r[0]["error"],
+        json!("target_not_shown: the shared app has no window on screen")
+    );
 }
 
 #[test]
@@ -1717,4 +1795,112 @@ fn a_target_hidden_from_the_first_capture_is_reported_too() {
         held[0].1["frames_held"],
         "the window is minimized or on another desktop"
     );
+}
+
+#[test]
+fn a_refused_or_failed_element_line_keeps_password_click_tracking() {
+    let (mut c, mut brain, h) = login_session(Mode::Drive);
+    c.cfg.drive_consent = true;
+    let drive = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"});
+    let drive_el = |id: &str, line: &str, n: u32| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive", "element": {"table": "t1", "n": n}});
+
+    // Click into the password field (OS does not report keyboard focus on it).
+    let r = command(&mut brain, &mut c, json!([drive("d1", "click 150 215")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let before = h.posted.borrow().len();
+
+    // An unconfirmed element type on the password row is refused and must not
+    // clear the earlier click tracking.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([drive_el("d2", "type #2 \"x\"", 2), drive("d3", "type \"hunter2\"")]),
+    );
+    assert_eq!(r[0]["error"], json!("secure_field"), "{r:?}");
+    assert_eq!(r[1]["error"], json!("secure_field"), "{r:?}");
+    assert_eq!(h.posted.borrow().len(), before, "nothing typed");
+
+    // A failing AX action on another element also leaves focus where it was.
+    *h.ax_act_fail.borrow_mut() = Some("bad_command: element has no press action".into());
+    let r = command(&mut brain, &mut c, json!([drive_el("d4", "press #3", 3)]));
+    assert_eq!(
+        r[0]["error"],
+        json!("bad_command: element has no press action"),
+        "{r:?}"
+    );
+    *h.ax_act_fail.borrow_mut() = None;
+
+    let r = command(&mut brain, &mut c, json!([drive("d5", "press return")]));
+    assert_eq!(r[0]["error"], json!("secure_field"), "{r:?}");
+    assert_eq!(h.posted.borrow().len(), before, "Return not posted");
+}
+
+#[test]
+fn non_focusing_element_actions_keep_password_focus_until_another_element_is_focused() {
+    // Background: click password field, then non-focusing AX insert and press
+    // on other elements leave keyboard focus in the password field.
+    let (mut c, mut brain, h) = login_session(Mode::Background);
+    let bg_el = |id: &str, line: &str, n: u32| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background", "element": {"table": "t1", "n": n}});
+    let r = command(&mut brain, &mut c, json!([bg("b1", "click 150 215")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let before = h.posted.borrow().len();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            bg_el("b2", "type #1 \"ada\"", 1),
+            bg_el("b3", "press #3", 3),
+            bg("b4", "type \"hunter2\""),
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[1]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[2]["error"], json!("secure_field"), "{r:?}");
+    assert_eq!(h.posted.borrow().len(), before, "nothing typed");
+
+    // Drive: confirmed type on the password row sets `secure_focus`; non-focusing
+    // AX insert/press keep it set, while an explicit `focus #1` clears it.
+    let (mut c, mut brain, h) = login_session(Mode::Drive);
+    c.cfg.drive_consent = true;
+    let drive = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"});
+    let drive_el = |id: &str, line: &str, n: u32| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive", "element": {"table": "t1", "n": n}});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{
+            "cmd_id": "d1",
+            "line": "type #2 \"x\"",
+            "frame_seq": 1,
+            "mode": "drive",
+            "element": {"table": "t1", "n": 2},
+            "confirmed": true
+        }]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    let before = h.posted.borrow().len();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            drive_el("d2", "type #1 \"ada\"", 1),
+            drive_el("d3", "press #3", 3),
+            drive("d4", "type \"more\""),
+            drive("d5", "press return"),
+        ]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[1]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[2]["error"], json!("secure_field"), "{r:?}");
+    assert_eq!(r[3]["error"], json!("secure_field"), "{r:?}");
+    assert_eq!(h.posted.borrow().len(), before, "nothing posted");
+
+    // Focusing a non-password field moves keyboard focus away.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([drive_el("d6", "focus #1", 1), drive("d7", "type \"ada\"")]),
+    );
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(r[1]["ok"], json!(true), "{r:?}");
+    assert!(h.posted.borrow().len() > before, "typed into User field");
 }

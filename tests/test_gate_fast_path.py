@@ -18,7 +18,7 @@ from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 from freefall.elements import parse_table
 from freefall.providers.fake import FakeProvider
-from freefall.safety.gate import SafetyGate, fast_name_ok, plain_line
+from freefall.safety.gate import MODIFIER_KEYS, SafetyGate, fast_name_ok, plain_line
 
 from brain_host import as_brain_host
 from test_elements import FIELD, SEARCH, SEND, client, payload
@@ -368,6 +368,11 @@ def wire_gate_verdicts(reported, lines, gate_held=()):
         (["a"], ()),  # any key, not only modifiers
         (["mouse_left"], ()),
         ("cmd", ()),  # an unreadable report counts as every modifier held
+        (False, ()),  # falsy non-list values must also fail closed, not read as []
+        (0, ()),
+        ("", ()),
+        ({}, ()),
+        (None, ()),
         ([], ("option",)),  # a key the gate itself approved
         ([], ("mouse",)),
     ],
@@ -376,6 +381,26 @@ def test_held_keys_from_the_client_or_the_gate_mean_the_normal_path(reported, ga
     verdicts, calls = wire_gate_verdicts(reported, ['type #1 "x"', "press #1"], gate_held)
     assert [fast for fast, _ in verdicts] == [False, False]
     assert calls == 2
+
+
+@pytest.mark.parametrize(
+    "reported",
+    [False, 0, 0.0, "", {}, (), set(), None],
+    ids=["false", "zero-int", "zero-float", "empty-string", "empty-dict", "empty-tuple", "empty-set", "none"],
+)
+def test_reported_held_counts_every_modifier_for_falsy_non_lists(monkeypatch, reported):
+    from freefall.config import Config
+    from freefall.server.dispatch import WireGate
+    from freefall.server.session import Session
+
+    as_brain_host(monkeypatch, "macos")
+    s = Session(Config(decider="fake"))
+    try:
+        s.platform = "macos"
+        s.state["held"] = reported
+        assert WireGate(s, FakeDecider({"risk": 0})).reported_held() == set(MODIFIER_KEYS)
+    finally:
+        s.tasks.close()
 
 
 def test_nothing_held_keeps_the_fast_path_on_the_app_client():
@@ -510,7 +535,7 @@ def test_brain_skips_the_decider_only_for_element_typing(monkeypatch):
 def test_brain_pixel_lines_all_wait_for_the_decider(monkeypatch):
     # FIELD centre is (44, 18), SEARCH (105, 18) in the 128x96 test frame.
     ran, risk = asyncio.run(run_task(monkeypatch, 'click 44 18\ntype "Jev"\nclick 105 18\ndone "searched"\n'))
-    assert ran[:3] == ["click 44 18", 'type "Jev"', "click 105 18"]
+    assert ran[:3] == ["click 44 18", 'type #1 "Jev"', "click 105 18"]
     assert risk == [
         EARLY,
         "Proposed action: click 44 18",

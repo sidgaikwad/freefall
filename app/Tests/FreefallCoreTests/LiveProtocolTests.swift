@@ -78,7 +78,8 @@ import Testing
         let c = SessionCreate(displays: [], mode: .background, inputBackend: "pid-events")
         // voice.out: it can speak back; focus.bundle: focus reports name their app;
         // audio.wake: hands-free; focus.settled: focus is reported again once a line has had time to move it
-        #expect(c.capabilities == ["audio.wake", "voice.match", "ax.query", "ax.elements", "live", "focus.bundle", "focus.settled", "voice.out"])
+        // ax.hit: a point query gets a hit test (the brain's unnamed-point check)
+        #expect(c.capabilities == ["audio.wake", "voice.match", "ax.query", "ax.elements", "ax.hit", "live", "focus.bundle", "focus.settled", "ax.focus", "voice.out"])
     }
 
     @Test func voiceFramesRoundTrip() throws {

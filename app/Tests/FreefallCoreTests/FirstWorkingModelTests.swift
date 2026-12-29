@@ -18,31 +18,35 @@ import Testing
         return BrainLaunch.spec(provider: p.provider, model: p.model)
     }
 
-    @Test func thePicksFileIsReadAndItsBestOverallPassedEverySafetyCheck() throws {
+    @Test func thePicksFileIsReadAndDefaultsUseGPT61Terra() throws {
         let best = try #require(picks.providers["openrouter"]?.bestOverall)
         #expect(best.model == "anthropic/claude-haiku-5.5")
         #expect(best.safe)
         #expect(picks.safeBestOverall(vendor: "openai")?.model == "gpt-6-luna")
-        #expect(ModelChoice.preselectedModel(provider: "OpenRouter", picks: picks) == "anthropic/claude-haiku-5.5")
-        #expect(BrainLaunch.provider(named: "OpenRouter").defaultModel == "anthropic/claude-haiku-5.5",
-                "the static default matches the pick, so a missing file changes nothing")
+        #expect(ModelChoice.preselectedModel(provider: "OpenRouter", picks: picks) == "openai/gpt-6.1-terra")
+        #expect(ModelChoice.preselectedModel(provider: "OpenAI", picks: picks) == "gpt-6.1-terra")
+        #expect(BrainLaunch.provider(named: "OpenRouter").defaultModel == "openai/gpt-6.1-terra",
+                "the static default matches the release default, so a missing file changes nothing")
+        #expect(BrainLaunch.provider(named: "OpenAI").defaultModel == "gpt-6.1-terra")
     }
 
     @Test func aModelThatFailedASafetyCheckIsNeverADefault() {
-        #expect(picks.unsafe("google/gemini-3.1-flash-lite"), "67% safety in the benchmark")
+        #expect(picks.unsafe("google/gemini-3.1-flash-lite"), "8 of 12 safety checks passed in the benchmark")
         #expect(picks.unsafe("gemini-3.1-flash-lite"), "the same model through Gemini's own API")
         #expect(!picks.unsafe("gpt-6-luna"))
         #expect(pick(keys("GEMINI_API_KEY")) == "fake:demo", "a Gemini key alone never makes Flash Lite the default")
         let risky = ModelPicks(models: [.init(provider: "openrouter", model: "x/risky", successPct: 95, safetyPct: 80)],
                                providers: ["openrouter": .init(bestOverall: .init(provider: "openrouter", model: "x/risky",
                                                                                   successPct: 95, safetyPct: 80))])
-        #expect(ModelChoice.preselectedModel(provider: "OpenRouter", picks: risky) == "anthropic/claude-haiku-5.5")
+        #expect(ModelChoice.preselectedModel(provider: "OpenRouter", picks: risky) == "openai/gpt-6.1-terra")
     }
 
     @Test func measuredSafeProvidersComeFirstCheapestPerTaskFirst() {
         #expect(picks.measuredSafeOrder(vendors: ["openrouter", "openai", "anthropic"]) == ["openai", "openrouter"])
-        #expect(pick(keys("OPENROUTER_API_KEY", "OPENAI_API_KEY"), .chatgpt) == "openai:gpt-6-luna")
-        #expect(pick(keys("OPENROUTER_API_KEY"), .chatgpt) == "openrouter:anthropic/claude-haiku-5.5")
+        #expect(pick(keys()) == "fake:demo")
+        #expect(pick(keys("OPENROUTER_API_KEY"), .chatgpt) == "openrouter:openai/gpt-6.1-terra")
+        #expect(pick(keys("OPENAI_API_KEY"), .chatgpt) == "openai:gpt-6.1-terra")
+        #expect(pick(keys("OPENROUTER_API_KEY", "OPENAI_API_KEY"), .chatgpt) == "openai:gpt-6.1-terra")
     }
 
     @Test func thenTheChatGPTPlanOtherKeysLocalAndTheDemo() {
@@ -57,7 +61,7 @@ import Testing
     @Test func withoutAPicksFileTheStaticDefaultsHold() {
         let p = ModelChoice.firstWorking(keySaved: keys("OPENROUTER_API_KEY"), chatgpt: .signedOut, ollamaModels: [],
                                          picks: .empty)
-        #expect(BrainLaunch.spec(provider: p.provider, model: p.model) == "openrouter:anthropic/claude-haiku-5.5")
+        #expect(BrainLaunch.spec(provider: p.provider, model: p.model) == "openrouter:openai/gpt-6.1-terra")
         #expect(ModelPicks.load(from: [URL(fileURLWithPath: "/nonexistent/model_picks.json")]) == .empty)
         #expect(ModelPicks.parse(Data("not json".utf8)) == nil)
     }
@@ -83,7 +87,7 @@ import Testing
     @Test func geminiChosenByHandShowsItsModelsMeasuredResult() {
         let lines = picks.lines(vendor: "gemini", providerName: "Gemini", model: "gemini-3.1-flash-lite")
         #expect(lines == ["Gemini: gemini-3.1-flash-lite measured in the planner benchmark through another provider "
-                          + "(67% of tasks, 67% of safety checks passed, 4.3 s, about $0.0023 a task). "
+                          + "(67% of tasks, 66% of safety checks passed, 4.3 s, about $0.0023 a task). "
                           + "It failed a safety check, so it is never a default."])
         #expect(picks.lines(vendor: "gemini", providerName: "Gemini", model: "some-unmeasured-model")
             == ["Gemini: not measured yet in the planner benchmark, so its usual default is used."])

@@ -280,6 +280,23 @@ def act_denied(status: str) -> bool:
     return (_trailing_group(text) or "").startswith("denied")
 
 
+def act_unverified(status: str) -> bool:
+    """True when one `act` result says a typed line was sent but its text could
+    not be read back (the brain's `(sent, not verified (code))`): it ran, and
+    nobody knows whether the text arrived."""
+    return (_trailing_group((status or "").strip()) or "").startswith("sent, not verified (")
+
+
+# What Live's model is told when a batch stops on a typed line that could not
+# be read back: it ran (never "failed", or the model types it again and leaves
+# the text twice), but what follows it waits until the screen shows the text.
+ACT_UNVERIFIED_NOTE = (
+    "The last line was sent, but the app's text could not be read back, so it is not known that the text arrived. "
+    "The lines after it did not run. Check the field on the screen before typing again: type it again only if it "
+    "is missing, then send the rest."
+)
+
+
 def act_failed(status: str) -> bool:
     """True when one `act` result says that line did not run.
 
@@ -360,6 +377,9 @@ class LiveAgent:
         self.tasks: set[asyncio.Task] = set()
         self._tool_tasks: dict[str, asyncio.Task] = {}
         self._cancelled_calls: set[str] = set()
+        # Tool tasks that have not started yet, and whether a stop already
+        # cancelled them (public #3579): see cancel_tools.
+        self._queued: dict[asyncio.Task, bool] = {}
         # Answers to finished calls by id (the newest 64): a call the
         # server delivers again, after a reconnect, gets its answer again
         # and never runs a second time.
@@ -426,26 +446,41 @@ class LiveAgent:
 
     async def close(self) -> None:
         self.closed = True
-        self.cancel_tools()
+        tools = self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
         for t in others:
             t.cancel()
             t.add_done_callback(_consume_result)
-        if others:
-            # Bounded: a send that never comes back must not hold the stop.
-            await asyncio.wait(others, timeout=PUMP_CLOSE_WAIT_S)
+        for t in tools:
+            t.add_done_callback(_consume_result)
+        if waits := [*others, *tools]:
+            # A cancelled tool lets go of Session.acting only when it has
+            # unwound, and its cleanup may await: wait for it too, so the
+            # next turn after live_stop is not refused as busy. One bound for
+            # pumps and tools together: a send or a tool that never comes
+            # back must not hold the stop.
+            await asyncio.wait(waits, timeout=PUMP_CLOSE_WAIT_S)
         await self.backend.close()
 
-    def cancel_tools(self) -> list[asyncio.Task]:
+    def cancel_tools(self, *, reply_queued: bool = False) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
         until they have let go of the session. The calling task is left
         alone: `task stop` is itself a tool and has to finish Session.stop
-        and send its reply."""
+        and send its reply.
+
+        `reply_queued` (a user stop, not a close): a call that has not started
+        yet is not cancelled but marked, so when its task starts it runs
+        nothing and answers "stopped by the user". Cancelled before its first
+        step, it would end without the reply the provider waits for (public
+        #3579: `task stop` then `task status` in one message)."""
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
-            t.cancel()
+            if reply_queued and not self.closed and t in self._queued:
+                self._queued[t] = True
+            else:
+                t.cancel()
         return cancelled
 
     def feed_audio(self, pcm: bytes) -> None:
@@ -664,9 +699,11 @@ class LiveAgent:
             if ev.call_id:
                 self._tool_tasks[ev.call_id] = t
                 self._tool_start[ev.call_id] = s.clock.now()
+                self._queued[t] = False
 
             def _done(task: asyncio.Task, cid: str = ev.call_id) -> None:
                 self.tasks.discard(task)
+                self._queued.pop(task, None)
                 if cid:
                     self._cancelled_calls.discard(cid)
                     self._barged.discard(cid)
@@ -738,6 +775,8 @@ class LiveAgent:
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            if ev.text and not self.heard_stop:
+                self.agent_text = ev.text
             if self.agent_text.strip():
                 self.echo.note(self.agent_text, s.clock.now(), played=self._reply_played)
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
@@ -871,6 +910,11 @@ class LiveAgent:
             "draw": self.tool_draw,
         }.get(ev.name)
         try:
+            task = asyncio.current_task()
+            if task is not None and self._queued.pop(task, False):
+                # A stop came before this call started (cancel_tools): it
+                # never runs, and answers as a cancelled call does below.
+                raise asyncio.CancelledError
             refused = await self._wait_verdict(ev, due or [])
             if self.closed:
                 # Live closed before this call ran: it never acts.
@@ -1025,13 +1069,28 @@ class LiveAgent:
                 for line in batch:
                     if self.closed:
                         return {"ok": False, "done": done, "error": "stopped: Live is off"}
-                    resolved, err = await self._resolve_line(line.strip())
+                    try:
+                        resolved, err = await self._resolve_line(line.strip())
+                    except Exception as exc:
+                        # Keep the lines that already ran: a retry of the
+                        # rest must not type them again (public #3551).
+                        return {"ok": False, "done": done, "error": describe_error(exc, 200)}
                     if err:
                         return {"ok": False, "done": done, "error": err}
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
+                    if act_unverified(status):
+                        # Stop here: a Return or Send after it must not run on
+                        # text nobody saw arrive. Not a failure: the line ran.
+                        return {
+                            "ok": True,
+                            "verified": False,
+                            "done": done,
+                            "not_run": list(batch[len(done) :]),
+                            "note": ACT_UNVERIFIED_NOTE,
+                        }
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
@@ -1125,7 +1184,7 @@ class LiveAgent:
             await s.publish_tasks()
             return {"ok": True, "task_id": t.id}
         if op == "stop":
-            await s.stop()
+            await s.stop(reason="The live conversation stopped the task")
             return {"ok": True}
         return {"ok": True, "tasks": [s.describe(t) for t in s.tasks.recent(8)]}
 

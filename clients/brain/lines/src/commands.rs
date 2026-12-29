@@ -15,6 +15,7 @@ use freefall_pycompat::text::{self, is_printable, len, lower, lstrip, prefix, re
 use serde_json::{Map, Value, json};
 
 use crate::draw;
+use crate::elements::element_role;
 use crate::keys::{is_modifier, normalize_key, parse_combo};
 use crate::links::link_error;
 
@@ -167,6 +168,11 @@ pub(crate) struct Res {
     pub click_count: PyRe,
     pub task_id: PyRe,
     pub fence_tag: PyRe,
+    pub two_word_click: PyRe,
+    pub echo_status: PyRe,
+    pub echo: PyRe,
+    pub quoted: PyRe,
+    pub type_echo: PyRe,
 }
 
 const NUM: &str = r"-?\d+(?:\.\d+)?";
@@ -189,6 +195,18 @@ pub(crate) fn res() -> &'static Res {
             click_count: PyRe::plain(r"x[1-3]"),
             task_id: PyRe::plain(r"[0-9]{1,18}"),
             fence_tag: PyRe::plain(r"[A-Za-z0-9_-]+"),
+            two_word_click: PyRe::new(
+                r"^[\s-]*click\b(.*)$",
+                Flags {
+                    ignore_case: true,
+                    dotall: true,
+                    ..Flags::default()
+                },
+            ),
+            echo_status: PyRe::plain(r"\s*\([^()\r\n]{1,300}\)$"),
+            echo: PyRe::plain(r#"on [a-z][a-z ]{0,40}?(?: (?:in )?"(?:[^"\\]|\\.)*")?"#),
+            quoted: PyRe::new(r#"(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"#, dotall),
+            type_echo: PyRe::new(r#"("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s+(on .*)"#, dotall),
         }
     })
 }
@@ -241,11 +259,13 @@ pub fn unquote(text: &str) -> String {
     out
 }
 
-/// True when `text` opens a quote that never closes (a cut-off line).
-fn unterminated_quote(text: &str) -> bool {
+/// `_quoted_then_prose`: the quoted part of `text` when a closed quote is followed
+/// by more words and the text does not end with that quote (the planner's own
+/// reasoning after a say). None otherwise.
+fn quoted_then_prose(text: &str) -> Option<String> {
     let s: Vec<char> = strip(text).chars().collect();
-    if s.is_empty() || !(s[0] == '"' || s[0] == '\'') {
-        return false;
+    if s.len() < 2 || !(s[0] == '"' || s[0] == '\'') || s[s.len() - 1] == s[0] {
+        return None;
     }
     let mut i = 1;
     while i < s.len() {
@@ -254,22 +274,119 @@ fn unterminated_quote(text: &str) -> bool {
             continue;
         }
         if s[i] == s[0] {
-            return false;
+            let tail: String = s[i + 1..].iter().collect();
+            return if strip(&tail).is_empty() {
+                None
+            } else {
+                Some(s[..=i].iter().collect())
+            };
         }
         i += 1;
     }
-    true
+    None
 }
 
-fn clean(line: &str) -> String {
-    let s: String = line
-        .chars()
+/// True when `text` opens a quote that never closes (a cut-off line).
+/// The line without a trailing `# comment` or `// comment` (mirror of Python
+/// `_drop_comment`): cut before parsing, so the line the client is sent is
+/// the line the gate judged. A comment is a word outside quotes, after the
+/// verb and at least one word of its own, that starts with `//` or with `#`
+/// and no digit. A string verb's text must be quoted, and a quote that never
+/// closes leaves the line as it is.
+fn drop_comment(s: &str) -> String {
+    let Some(m) = res().verb.match_(s) else {
+        return s.to_string();
+    };
+    let verb_word = group(&m, 1);
+    if STRING_VERBS.contains(&alias(&verb_word.to_ascii_lowercase()).as_str()) {
+        let mut t = strip(group(&m, 2));
+        if let Some(after) = t.strip_prefix(':') {
+            t = strip(after);
+        }
+        if !(t.starts_with('"') || t.starts_with('\'')) {
+            return s.to_string();
+        }
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut words = 0;
+    let mut i = verb_word.chars().count();
+    let mut gap = true; // the first word may touch the verb: type"hello"
+    while i < chars.len() {
+        let ch = chars[i];
+        if text::is_space(ch) {
+            gap = true;
+            i += 1;
+            continue;
+        }
+        if gap {
+            words += 1;
+            gap = false;
+            let digit = chars.get(i + 1).is_some_and(|c| c.is_ascii_digit());
+            let slashes = ch == '/' && chars.get(i + 1) == Some(&'/');
+            if words >= 2 && (slashes || (ch == '#' && !digit)) {
+                return text::rstrip(&chars[..i].iter().collect::<String>()).to_string();
+            }
+        }
+        if ch == '"' || ch == '\'' {
+            match quote_end(&chars[i..]) {
+                Some(end) => i += end + 1,
+                None => return s.to_string(),
+            }
+            continue;
+        }
+        i += 1;
+    }
+    s.to_string()
+}
+
+/// Index (in chars) of the quote that closes the one `s` opens with, or None
+/// (mirror of Python `_quote_end`).
+fn quote_end(s: &[char]) -> Option<usize> {
+    if s.is_empty() || !(s[0] == '"' || s[0] == '\'') {
+        return None;
+    }
+    let mut i = 1;
+    while i < s.len() {
+        if s[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        if s[i] == s[0] {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn unterminated_quote(text: &str) -> bool {
+    let s: Vec<char> = strip(text).chars().collect();
+    !s.is_empty() && (s[0] == '"' || s[0] == '\'') && quote_end(&s).is_none()
+}
+
+/// What follows the closing quote of a line's quoted text, stripped (mirror
+/// of Python `_after_quote`).
+fn after_quote(rest: &str) -> String {
+    let s: Vec<char> = strip(rest).chars().collect();
+    match quote_end(&s) {
+        Some(end) if end > 0 => strip(&s[end + 1..].iter().collect::<String>()).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `_SMART`: curly quotes read as straight ones.
+fn straight(s: &str) -> String {
+    s.chars()
         .map(|c| match c {
             '“' | '”' | '„' => '"',
             '‘' | '’' => '\'',
             c => c,
         })
-        .collect();
+        .collect()
+}
+
+fn clean(line: &str) -> String {
+    let s = straight(line);
     let r = res();
     let s = strip(&s).to_string();
     let s = r.prefix.sub(&s, 1, |_| String::new());
@@ -299,6 +416,68 @@ fn nums(tokens: &[&str], n: usize) -> Option<Vec<i64>> {
 
 fn starts_with_num(s: &str) -> bool {
     res().num.match_(s).is_some()
+}
+
+/// Remove balanced `[bracket]` and `(parenthesis)` notes, respecting nested
+/// notes and quotes (mirror of Python `_strip_notes`).
+fn strip_notes(text: &str) -> String {
+    let mut out = String::new();
+    let mut stack: Vec<char> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if let Some(q) = quote {
+            if stack.is_empty() {
+                out.push(ch);
+            }
+            if q == '"' && escaped {
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if !stack.is_empty() {
+            if ch == '"' || ch == '\'' {
+                quote = Some(ch);
+            } else if ch == '(' || ch == '[' {
+                stack.push(ch);
+            } else if (ch == ')' && stack.last() == Some(&'(')) || (ch == ']' && stack.last() == Some(&'[')) {
+                stack.pop();
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            out.push(ch);
+        } else if ch == '(' || ch == '[' {
+            stack.push(ch);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// True when tokens after a verb's own arguments include another command word
+/// (mirror of Python `_trailing_command`).
+fn trailing_command(tokens: &[&str]) -> bool {
+    if tokens.is_empty() {
+        return false;
+    }
+    let text = strip_notes(&tokens.join(" "));
+    for word in text::split(&text) {
+        let Some(m) = res().verb.match_(word) else {
+            continue;
+        };
+        let leading = lower(group(&m, 1));
+        if is_verb(&alias(&leading)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// An optional quoted label after a point: "" when absent, None when the
@@ -334,6 +513,42 @@ pub fn element_name(el: &Value) -> String {
     String::new()
 }
 
+/// `button "Send"`; an unnamed element by its nearest named ancestor
+/// (`button in "Message actions"`). Untrusted app text, name capped at 80.
+fn element_describe(el: &Value) -> String {
+    let role = el.as_object().map(element_role).unwrap_or_default();
+    let name = element_name(el);
+    if !name.is_empty() {
+        return format!("{role} {}", quote(prefix(&name, 80)));
+    }
+    if let Some(Value::String(a)) = el.get("ancestor") {
+        let a = strip(a);
+        if !a.is_empty() {
+            return format!("{role} in {}", quote(prefix(a, 80)));
+        }
+    }
+    role
+}
+
+/// Whether what follows an element line is the history's words for that very
+/// element: true (role and name are `el`'s), false (they name another one),
+/// None (not the history's words at all). `named`: a quoted name alone
+/// (`press #19 "Play"`) counts too, and must be the element's whole name (or
+/// the 80 characters the history shows of it).
+fn echoed_words(tail: &str, el: &Value, named: bool) -> Option<bool> {
+    if named && res().quoted.is_full(tail) {
+        let name = straight(&element_name(el));
+        let said = unquote(tail);
+        return Some(!name.is_empty() && (said == name || said == prefix(&name, 80)));
+    }
+    let mine = straight(&format!("on {}", element_describe(el)));
+    let bare = res().echo_status.sub(tail, 0, |_| String::new());
+    if tail == mine || bare == mine {
+        return Some(true);
+    }
+    res().echo.is_full(&bare).then_some(false)
+}
+
 fn first_upper(word: &str) -> bool {
     word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
@@ -357,12 +572,51 @@ fn element_line(
         };
     };
     let n = text::int(group(&m, 1))?;
-    let tail = strip(group(&m, 2));
+    let mut tail = strip(group(&m, 2));
     if !(1..=MAX_ELEMENT_ID).contains(&n) {
         return bad(format!("no element #{n} in the table"));
     }
     let mut text_arg = None;
     let mut point_label = None;
+    let mut echoed = false;
+    let el = elements.and_then(|e| e.get(n)).filter(|el| el.is_object());
+    if let Some(el) = el
+        && verb != "point"
+        && verb_raw != "rightclick"
+        && verb_raw != "right_click"
+    {
+        // The history's own words after the line say nothing new when they
+        // name #N, and are dropped. When they name another element, #N is not
+        // the one meant: never pressed.
+        let (kept, words) = if verb == "type" {
+            match res().type_echo.fullmatch(tail) {
+                Some(m) => (group(&m, 1), group(&m, 2)),
+                None => ("", ""),
+            }
+        } else {
+            ("", tail)
+        };
+        let same = if words.is_empty() {
+            None
+        } else {
+            echoed_words(words, el, verb == "press" || verb == "click")
+        };
+        match same {
+            Some(false) => {
+                let said = res().echo_status.sub(words, 0, |_| String::new());
+                let said = prefix(said.strip_prefix("on ").unwrap_or(&said), 100);
+                return bad(format!(
+                    "the line says #{n} is {said}, but #{n} is {} now; nothing was sent",
+                    element_describe(el)
+                ));
+            }
+            Some(true) => {
+                echoed = true;
+                tail = kept;
+            }
+            None => {}
+        }
+    }
     let kind;
     if verb == "point" {
         match label(tail) {
@@ -401,9 +655,8 @@ fn element_line(
     let Some(elements) = elements else {
         return bad("no element table this turn; use coordinates".into());
     };
-    let el = match elements.get(n) {
-        Some(el @ Value::Object(_)) => el.clone(),
-        _ => return bad(format!("no element #{n} in the table")),
+    let Some(el) = el.cloned() else {
+        return bad(format!("no element #{n} in the table"));
     };
     if kind != "el_focus" && kind != "el_point" && el.get("enabled") == Some(&Value::Bool(false)) {
         return bad(format!("element #{n} is disabled"));
@@ -431,7 +684,7 @@ fn element_line(
         format!("{} #{n}", if kind == "el_focus" { "focus" } else { "press" })
     };
     let mut cmd = Command::new(kind, a, &line, index);
-    if raw != line {
+    if raw != line && !echoed {
         cmd.source = Some(raw.into());
     }
     Some(Parsed::Command(cmd))
@@ -464,16 +717,71 @@ pub fn parse_line(
     elements: Option<&Elements>,
     windows_keys: bool,
 ) -> Option<Parsed> {
+    parse_line_in(line, width, height, index, elements, windows_keys, false)
+}
+
+/// parse_line; `grid`: the line is on the 0-1000 grid and goes through
+/// grid_to_frame next, which checks pixel sizes (copy's minimum) once they
+/// are pixels (Python parse_line's `grid`).
+pub fn parse_line_in(
+    line: &str,
+    width: Option<i64>,
+    height: Option<i64>,
+    index: i64,
+    elements: Option<&Elements>,
+    windows_keys: bool,
+    grid: bool,
+) -> Option<Parsed> {
     let r = res();
     let s = clean(line);
     if s.is_empty() || s.starts_with('#') || s.starts_with("//") {
         return None;
     }
+    let s = drop_comment(&s);
     let m = r.verb.match_(&s)?;
     let verb_word = group(&m, 1).to_string();
     let verb_raw = verb_word.to_ascii_lowercase();
     let mut verb = alias(&verb_raw);
     let mut rest = strip(group(&m, 2)).to_string();
+    if verb == "double" || verb == "right" {
+        // `double click X Y`, `double-click X Y`, `right click X Y` (mirror
+        // of Python parse_line): run as `double X Y` / `click X Y right`.
+        if let Some(two) = r.two_word_click.match_(&rest) {
+            let tail = strip(group(&two, 1)).to_string();
+            if tail.starts_with('#') {
+                let form = if verb == "double" {
+                    "double X Y"
+                } else {
+                    "click X Y right"
+                };
+                return rejected(
+                    &s,
+                    format!("{verb} click #N is not a command: write {form} with the element's @X,Y from the table"),
+                    index,
+                );
+            }
+            let head = if verb == "double" { "double" } else { "rightclick" };
+            let out = parse_line_in(
+                &format!("{head} {tail}"),
+                width,
+                height,
+                index,
+                elements,
+                windows_keys,
+                grid,
+            );
+            return match out {
+                Some(Parsed::Command(c)) => {
+                    let mut c2 = Command::new(&c.verb, c.args.clone(), "", index);
+                    c2.raw = format_command(&c);
+                    c2.source = Some(s.clone());
+                    Some(Parsed::Command(c2))
+                }
+                Some(Parsed::Rejected(r)) => rejected(&s, r.reason, index),
+                None => None,
+            };
+        }
+    }
     if !VERBS.contains(&verb.as_str()) && !draw::is_draw_verb(&verb) {
         return None;
     }
@@ -497,6 +805,10 @@ pub fn parse_line(
         let new_rest = strip(group(sub.as_ref().unwrap(), 2)).to_string();
         verb = sub_verb;
         rest = new_rest;
+    }
+
+    if verb == "double" && rest.starts_with('#') {
+        return bad("double #N is not a command: write double X Y with the element's @X,Y from the table".into());
     }
 
     if verb == "focus" || (["press", "click", "type", "point"].contains(&verb.as_str()) && rest.starts_with('#')) {
@@ -535,8 +847,28 @@ pub fn parse_line(
         if let Some(t) = rest.strip_prefix(':') {
             rest = strip(t).to_string();
         }
+        if verb == "say" {
+            if let Some(q) = quoted_then_prose(&rest) {
+                // Keep a second command for rejection, but trim a prose aside.
+                let aside = strip(&rest[q.len()..]);
+                if aside.starts_with("- ") || aside.starts_with("| ") || !trailing_command(&text::split(aside)) {
+                    rest = q;
+                }
+            }
+        }
         if unterminated_quote(&rest) {
             return bad("unterminated quoted string".into());
+        }
+        if !is_quoted {
+            let tail = after_quote(&rest);
+            if !tail.is_empty() {
+                let words: Vec<&str> = text::split(&tail);
+                if verb == "type" || verb == "open" || trailing_command(&words) {
+                    return bad(format!(
+                        "{verb} takes one quoted text and nothing after it: send one command per line"
+                    ));
+                }
+            }
         }
         let t = unquote(&rest);
         if verb == "type" && t.is_empty() {
@@ -578,6 +910,11 @@ pub fn parse_line(
             };
             if !bounds.contains(xy[0], xy[1]) {
                 return bad(format!("point {},{} outside screenshot", xy[0], xy[1]));
+            }
+            if trailing_command(&tokens[2..]) {
+                return bad(format!(
+                    "{verb} takes X Y and nothing after it: send one command per line"
+                ));
             }
             cmd(&verb, args! {"x" => xy[0], "y" => xy[1]})
         }
@@ -623,6 +960,9 @@ pub fn parse_line(
             if !(bounds.contains(v[0], v[1]) && bounds.contains(v[2], v[3])) {
                 return bad("drag point outside screenshot".into());
             }
+            if trailing_command(&tokens[4..]) {
+                return bad("drag takes X1 Y1 X2 Y2 and nothing after it: send one command per line".into());
+            }
             cmd("drag", args! {"x1" => v[0], "y1" => v[1], "x2" => v[2], "y2" => v[3]})
         }
         "scroll" => {
@@ -631,6 +971,9 @@ pub fn parse_line(
             };
             if !bounds.contains(v[0], v[1]) {
                 return bad("scroll point outside screenshot".into());
+            }
+            if trailing_command(&tokens[4..]) {
+                return bad("scroll takes X Y DX DY and nothing after it: send one command per line".into());
             }
             cmd("scroll", args! {"x" => v[0], "y" => v[1], "dx" => v[2], "dy" => v[3]})
         }
@@ -641,23 +984,33 @@ pub fn parse_line(
             if v[2] <= 0 || v[3] <= 0 {
                 return bad("inspect needs positive W H".into());
             }
+            if trailing_command(&tokens[4..]) {
+                return bad("inspect takes X Y W H and nothing after it: send one command per line".into());
+            }
             cmd("inspect", args! {"x" => v[0], "y" => v[1], "w" => v[2], "h" => v[3]})
         }
         "copy" => {
             let Some(v) = nums(&tokens, 4) else {
                 return bad("copy needs X Y W H".into());
             };
-            if v[2] < MIN_COPY_PX || v[3] < MIN_COPY_PX {
-                return bad(format!("copy needs W and H of at least {MIN_COPY_PX}"));
+            // On the grid the minimum is in pixels: grid_to_frame checks it (public #3571).
+            if !grid && copy_too_small(v[2], v[3]) {
+                return bad(copy_too_small_reason());
             }
             if !bounds.contains(v[0], v[1]) {
                 return bad("copy region starts outside screenshot".into());
+            }
+            if trailing_command(&tokens[4..]) {
+                return bad("copy takes X Y W H and nothing after it: send one command per line".into());
             }
             cmd("copy", args! {"x" => v[0], "y" => v[1], "w" => v[2], "h" => v[3]})
         }
         "press" => {
             if tokens.is_empty() {
                 return bad("press needs KEY[+KEY]".into());
+            }
+            if trailing_command(&tokens[1..]) {
+                return bad("press takes one combo and nothing after it: send one command per line".into());
             }
             let combo = if rest.contains('+') {
                 parse_combo(&rest.replace(' ', ""), windows_keys)
@@ -678,14 +1031,29 @@ pub fn parse_line(
                 if !["left", "right", "middle"].contains(&button.as_str()) {
                     return bad(format!("unknown mouse button {}", repr(tokens[1])));
                 }
+                if tokens.len() > 2 && trailing_command(&tokens[2..]) {
+                    return bad(format!(
+                        "{verb} mouse takes a button and nothing after it: send one command per line"
+                    ));
+                }
                 return cmd(&verb, args! {"key" => "mouse", "button" => button, "modifier" => false});
             }
             match normalize_key(tokens[0], windows_keys) {
                 Some(key) => {
+                    if trailing_command(&tokens[1..]) {
+                        return bad(format!(
+                            "{verb} takes one key and nothing after it: send one command per line"
+                        ));
+                    }
                     let m = is_modifier(&key);
                     cmd(&verb, args! {"key" => key, "modifier" => m})
                 }
-                None if verb == "release" && lower(tokens[0]) == "all" => cmd("release", args! {"key" => "all"}),
+                None if verb == "release" && lower(tokens[0]) == "all" => {
+                    if trailing_command(&tokens[1..]) {
+                        return bad("release all takes nothing after it: send one command per line".into());
+                    }
+                    cmd("release", args! {"key" => "all"})
+                }
                 None => bad(format!("unknown key {}", repr(tokens[0]))),
             }
         }
@@ -695,6 +1063,9 @@ pub fn parse_line(
             };
             if !(0..=MAX_WAIT_MS).contains(&v[0]) {
                 return bad(format!("wait must be 0-{MAX_WAIT_MS} ms"));
+            }
+            if trailing_command(&tokens[1..]) {
+                return bad("wait takes MS and nothing after it: send one command per line".into());
             }
             cmd("wait", args! {"ms" => v[0]})
         }
@@ -771,6 +1142,15 @@ pub fn format_command(cmd: &Command) -> String {
 }
 
 /// A command written on the 0-1000 grid, in frame pixels.
+/// The client refuses a copy region under MIN_COPY_PX pixels either way.
+fn copy_too_small(w: i64, h: i64) -> bool {
+    w < MIN_COPY_PX || h < MIN_COPY_PX
+}
+
+fn copy_too_small_reason() -> String {
+    format!("copy needs W and H of at least {MIN_COPY_PX}")
+}
+
 pub fn grid_to_frame(cmd: Command, width: i64, height: i64) -> Parsed {
     if draw::is_any_draw_verb(&cmd.verb) {
         return draw::to_frame(cmd, width, height);
@@ -788,8 +1168,17 @@ pub fn grid_to_frame(cmd: Command, width: i64, height: i64) -> Parsed {
     if RECT_VERBS.contains(&cmd.verb.as_str()) {
         let w = a.get("w").and_then(Value::as_i64).unwrap_or(0);
         let h = a.get("h").and_then(Value::as_i64).unwrap_or(0);
-        a.insert("w".into(), json!(grid_len_to_px(w, width)));
-        a.insert("h".into(), json!(grid_len_to_px(h, height)));
+        let (w, h) = (grid_len_to_px(w, width), grid_len_to_px(h, height));
+        a.insert("w".into(), json!(w));
+        a.insert("h".into(), json!(h));
+        if cmd.verb == "copy" && copy_too_small(w, h) {
+            // The same region passes or fails on the grid as in pixels.
+            return Parsed::Rejected(Rejected {
+                raw: cmd.as_written().to_string(),
+                reason: copy_too_small_reason(),
+                index: cmd.index,
+            });
+        }
     }
     let mut out = Command::new(&cmd.verb, a, &cmd.raw, cmd.index);
     out.source = Some(cmd.raw.clone());
@@ -919,13 +1308,14 @@ impl LineParser {
             line = rest;
         }
         let p = if self.space == NORM1000 {
-            let p = parse_line(
+            let p = parse_line_in(
                 &line,
                 Some(GRID + 1),
                 Some(GRID + 1),
                 self.count,
                 self.elements.as_ref(),
                 self.windows_keys,
+                true,
             );
             match p {
                 Some(Parsed::Command(c)) => Some(grid_to_frame(c, self.width.unwrap(), self.height.unwrap())),

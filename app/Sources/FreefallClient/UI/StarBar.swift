@@ -241,7 +241,7 @@ struct StarBar: View {
                 .modifier(StarGlass())
                 .accessibilityElement(children: .contain)
             case .question:
-                ConfirmSlot(model: model, time: time, onBar: true)
+                ConfirmSlot(model: model, time: time, onBar: true, control: .capsule)
             }
         }
         .fixedSize()

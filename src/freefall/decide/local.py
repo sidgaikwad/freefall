@@ -345,6 +345,29 @@ def risky(text: str, hinglish: bool = True) -> bool:
     return False
 
 
+# The letters the Latin-script lists above are written with (en, es, fr, de,
+# pt, it). A Latin letter outside them (the ń of "Usuń", the ğ of "Bağış", the ơ
+# of "Đơn") comes from a language no list covers, so a score of 0 on that text
+# means "not read", not "no risk".
+_READ_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzáéíóúüñàâæçèêëîïôœùûÿäößãõìò")
+
+
+def _unread_letter(ch: str) -> bool:
+    # ß casefolds to ss, and the Turkish İ to i and a combining dot.
+    read = all(c in _READ_LETTERS for c in ch.casefold())
+    return not read and ch.isalpha() and unicodedata.name(ch, "").startswith("LATIN")
+
+
+def unread_words(text: str) -> int:
+    """How many different words of `text` have a Latin letter that none of the
+    lists' languages use. 0 says nothing: "Hapus" (Indonesian, delete) and
+    "Verwijderen" (Dutch) are written with plain letters."""
+    if text.isascii():
+        return 0
+    shown = unicodedata.normalize("NFKC", text)
+    return len({w.casefold() for w in re.findall(r"\w+", shown) if any(_unread_letter(c) for c in w)})
+
+
 # Hindi in Latin script says "don't" with mat or nahi next to the verb: "mat
 # bhejo", "bhejna mat", "nahi bhejna". Such a phrase does not ask to do it,
 # so the request and typed-text check reads the text without it; the rest
@@ -431,6 +454,14 @@ class LocalDecider:
                     a.probability = addressed_probability(text)
                 elif q.name == "needs_replan":
                     a.probability = 0.1
+                elif q.name == "step_done":
+                    # No verdict: this checker never looks at the screenshot.
+                    # Its old constant 0.5 met the brain's done_threshold, so
+                    # every `done` a model wrote passed as verified, true or
+                    # not (a local model with thinking off says done early).
+                    # Without a verdict the brain reports the task as done but
+                    # not confirmed (status unverified), never as checked.
+                    a.probability = None
                 else:
                     a.probability = 0.5
             elif q.kind == "choice":

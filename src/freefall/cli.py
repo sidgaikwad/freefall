@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import __version__, app_status
-from .config import Config, ConfigError, load_config, split_spec
+from .config import Config, ConfigError, gate_profile_notice, load_config, read_back_flags, split_spec
 from .platforms import THIS_COMPUTER
 from .redact import describe_error, redact
 
@@ -97,6 +97,7 @@ def _config_from_args(args) -> Config:
         "display": getattr(args, "display", None),
         "stt": getattr(args, "stt", None),
         "stt_language": getattr(args, "stt_language", None),
+        "voice_hangover": getattr(args, "voice_hangover", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
     }
@@ -142,6 +143,10 @@ def _key_vendor(spec: str) -> str | None:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
+    if vendor == "split":
+        # split:<done spec>|<other spec>: the first half that needs a key
+        # names it here; _vendor_has_key checks both halves.
+        return next((v for half in rest.split("|") if (v := _key_vendor(half))), None)
     if vendor in {"jev", "typesafe"} and rest.startswith("openrouter:"):
         return "openrouter"
     return {
@@ -162,9 +167,32 @@ def _key_vendor(spec: str) -> str | None:
     }.get(vendor, vendor)
 
 
-def _vendor_has_key(cfg: Config, spec: str) -> bool:
+def _key_vendors(spec: str) -> list[str]:
+    """Every vendor whose key `spec` needs, in order, each once ([] = none).
+    One for most specs; split:<done spec>|<other spec> needs each half's."""
+    vendor, rest = split_spec(spec)
+    if vendor == "split":
+        out: list[str] = []
+        for half in rest.split("|"):
+            out += [v for v in _key_vendors(half) if v not in out]
+        return out
     key_vendor = _key_vendor(spec)
-    return key_vendor is None or cfg.api_key(key_vendor) is not None
+    return [] if key_vendor is None else [key_vendor]
+
+
+def _vendor_has_key(cfg: Config, spec: str) -> bool:
+    return all(cfg.api_key(v) is not None for v in _key_vendors(spec))
+
+
+def _missing_key_envs(cfg: Config, spec: str) -> list[str]:
+    """The variable each key `spec` needs and lacks reads, each once."""
+    envs: list[str] = []
+    for vendor in _key_vendors(spec):
+        if cfg.api_key(vendor) is None:
+            env = (cfg.key_envs.get(vendor) or [KEY_ENV_FOR.get(vendor, "OPENAI_API_KEY")])[0]
+            if env not in envs:
+                envs.append(env)
+    return envs
 
 
 # ---------------------------------------------------------------------- doctor
@@ -668,7 +696,8 @@ def _model_fixes(
     usable = bool(key_vendors) or bool(local_up)
     if not usable and sys.platform == "win32":
         fixes.append(
-            "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
+            "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell, start Ollama, or use your "
+            "ChatGPT plan: install the Codex CLI, run codex login, then --provider chatgpt:. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
         )
     elif not usable:
@@ -721,9 +750,9 @@ def doctor_notes(cfg: Config) -> list[str]:
     """Things that work but could be better. Not problems."""
     notes = []
     if not _vendor_has_key(cfg, cfg.decider):
-        # The variable this checker reads (GEMINI_API_KEY for gemini-decision).
-        vendor = _key_vendor(cfg.decider) or "openai"
-        env = (cfg.key_envs.get(vendor) or [KEY_ENV_FOR.get(vendor, "OPENAI_API_KEY")])[0]
+        # The variables this checker reads (GEMINI_API_KEY for gemini-decision;
+        # each missing half's for split:).
+        env = " and ".join(_missing_key_envs(cfg, cfg.decider))
         notes.append(
             f"The safety checker {cfg.decider} has no key, so Freefall uses the offline 'local' checker. "
             f"That works; set {env} for a smarter one."
@@ -762,13 +791,47 @@ LOCAL_STT_START = (
 )
 
 
+def _voice_language_report(cfg: Config) -> tuple[str, str | None] | None:
+    """(what the on-device model really transcribes in, advice or None), or
+    None when it uses the configured language or detects it. Auto needs no advice."""
+    from .audio import local_speech
+    from .audio.languages import language_name
+
+    fallback = local_speech.language_fallback(cfg.stt, cfg.stt_language)
+    if fallback is None:
+        return None
+    requested = language_name(cfg.stt_language)
+    selected = (
+        f"{language_name(fallback)} ({fallback})"
+        if fallback
+        else "the speech helper's fixed default (exact language unavailable)"
+    )
+    if not requested:
+        return f"Auto mode would use {selected}. This model does not detect the language from audio.", None
+    warning = (
+        f"{cfg.stt} cannot use {requested} for transcription. "
+        f"It would use {selected} on this device. The planner keeps the {requested} hint."
+    )
+    choices = ", ".join(local_speech.MODELS[cfg.stt].languages)
+    advice = f"Choose a supported --stt-language ({choices}). For automatic detection on this device, "
+    for spec in ("whisper:small", "whisper:turbo"):
+        if spec not in local_speech.MODELS:
+            continue
+        problem = local_speech.problem(spec)
+        if problem in (local_speech.UNSUPPORTED, local_speech.NO_RUNTIME):
+            return warning, f"Once local speech is available, choose a supported --stt-language ({choices})."
+        if problem is None:
+            return warning, advice + f"try --stt {spec}."
+    return warning, advice + "run freefall speech-model install whisper:small, then use --stt whisper:small."
+
+
 def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     """(status line, fix or None) for speech-to-text. Sends no audio."""
     from .audio import local_speech
     from .audio.stt import LOCAL_VENDOR, language_name, probe_local, safe_url
 
     vendor, _ = split_spec(cfg.stt)
-    lang = f", language {language_name(cfg.stt_language)}" if cfg.stt_language else ", language auto"
+    lang = f", language {language_name(cfg.stt_language) or 'auto'}"
     if vendor == "fake":
         return f"{cfg.stt} (scripted, no audio is sent anywhere){lang}", None
     if vendor == "off":
@@ -782,6 +845,12 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)
         status = "ready" if issue is None else "not ready"
+        if report := _voice_language_report(cfg):
+            description, advice = report
+            if advice:
+                fix = f"{issue.rstrip('.')}. {advice}" if issue else advice
+                return f"{cfg.stt}, audio stays on this device: {status}. {description}", fix
+            lang = f". {description}"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
         try:
@@ -822,10 +891,12 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     )
 
 
-def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | None]:
+def chatgpt_plan_check(cfg: Config, find=None, status=None, refusals=None, env=None) -> tuple[str, str | None]:
     """(status line, fix or None) for "Use my ChatGPT plan". Runs only
     `codex login status` and reports its category: never a token, never the
-    CLI's own output, and Codex's credential files are never opened."""
+    CLI's own output, and Codex's credential files are never opened. A Codex
+    the lookup refused is named with the reason, not hidden as "not found"
+    (public #3567)."""
     from .providers import chatgpt
 
     codex = (find or chatgpt.find_codex)(cfg)
@@ -834,6 +905,25 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
         if chatgpt.ownership_issue():
             line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
             fix = "Freefall cannot verify Codex CLI file ownership. Choose another provider."
+            return line, fix if selected else None
+        refused = (refusals or chatgpt.codex_refusals)(cfg)
+        if refused:
+            line = "Codex CLI found but not used: " + "; ".join(refused)
+            if sys.platform == "win32":
+                who = "you, SYSTEM or Administrators"
+                install = (
+                    "only you, SYSTEM and Administrators can change it (npm i -g "
+                    "@openai/codex in your own profile, or the Codex installer)"
+                )
+            else:
+                who = "you or root"
+                install = "only you or root can change it (for example, npm i -g @openai/codex)"
+            fix = (
+                f"Freefall runs only a Codex CLI it can check that nobody but {who} can change: "
+                + "; ".join(refused)
+                + f". Install Codex where {install}, or have the other account's entry "
+                "taken off that folder's permissions. codex_bin / FREEFALL_CODEX_BIN gets the same check."
+            )
             return line, fix if selected else None
         return (
             "Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
@@ -849,7 +939,7 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     line = f"Codex CLI at {codex}, {words}" + ("; selected" if selected else "; use it with --provider chatgpt:")
     fix = None
     if selected and state in ("signed-out", "unknown"):
-        fix = f"The ChatGPT plan is selected but the Codex CLI is {words}. {chatgpt.SIGN_IN_HINT}"
+        fix = f"The ChatGPT plan is selected but the Codex CLI is {words}. {chatgpt.sign_in_hint(codex, env)}"
     return line, fix
 
 
@@ -1031,6 +1121,8 @@ async def _run_async(args, cfg: Config) -> int:
     tele = Telemetry(cfg.runs_dir, clock)
     mode = "LIVE" if live else "dry-run (nothing is injected)"
     out(f"freefall {__version__} | mode={mode} | session {tele.session_id}")
+    if notice := gate_profile_notice(cfg):
+        out(notice)
 
     provider = get_provider(cfg.provider, cfg)
     for note in cfg.kept_local:
@@ -1097,11 +1189,15 @@ async def _run_async(args, cfg: Config) -> int:
             live=live,
             confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
             fast_path=cfg.risk_fast_path,
+            profile=cfg.gate_profile,
         )
 
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
     from .act.focus import make_front_app
+
+    # Per-step verify defaults to on for this Mac only (the env or file can set it).
+    read_back = read_back_flags(cfg, "macos" if sys.platform == "darwin" else None)
 
     def new_brain() -> Brain:
         # One brain and one safety gate per task of a task list, as the app
@@ -1133,7 +1229,12 @@ async def _run_async(args, cfg: Config) -> int:
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
                 dry_run=not live,
+                # The CLI previews draw lines in a dry run but has no overlay to show them live.
+                draw=not live,
                 show_events=not args.quiet,
+                named_press=getattr(cfg, "named_press", True),
+                read_back=read_back[0],
+                read_back_stop_on_change=read_back[1],
             ),
         )
 
@@ -1244,6 +1345,7 @@ async def _run_async(args, cfg: Config) -> int:
                 if stale:
                     out(f"earlier unfinished tasks with this title closed: {', '.join(f'#{t.id}' for t in stale)}")
 
+            brain.typed_task = not (args.voice or args.voice_file)
             result = await brain.run(text, under_lock=register)
             results.append(result)
             # The planner can activate another task or finish this one explicitly.
@@ -1261,7 +1363,11 @@ async def _run_async(args, cfg: Config) -> int:
         killswitch.trigger("Ctrl+C")
         raise
     finally:
-        executor.release_all()
+        released = executor.release_all()
+        if released:
+            out(f"released held input: {' '.join(e.describe() for e in released)}")
+        if executor.release_errors:
+            out(f"failed to release held input: {'; '.join(executor.release_errors)}")
         capturer.stop()
         if monitor:
             monitor.stop()
@@ -1342,6 +1448,13 @@ class _Current:
         return self.brain.takeovers
 
 
+def _hangover_per_s_ms(cfg: Config) -> float:
+    """voice_hangover = "fixed" restores the old 500 ms end of speech."""
+    from .audio.voice import VoicePipeline
+
+    return 0.0 if getattr(cfg, "voice_hangover", "adaptive") == "fixed" else VoicePipeline.hangover_per_s_ms
+
+
 async def _voice_start(args, cfg: Config, decider, brain, out):
     """Start the voice pipeline; return the first utterance addressed to us
     (possibly a partial, before the user finished speaking)."""
@@ -1380,7 +1493,12 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     def on_final(text: str) -> None:
         out(f"voice final: {text!r}")
-        brain.add_utterance(text)
+        # The words joined after a pause, when any: the brain asks before an
+        # act only they named (loop.add_utterance).
+        if pipe.joined is not None:
+            brain.add_utterance(text, joined=pipe.joined)
+        else:
+            brain.add_utterance(text)
 
     pipe = VoicePipeline(
         stt,
@@ -1389,6 +1507,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         on_intent=on_intent,
         on_final=on_final,
         early=early_enabled(cfg),
+        hangover_per_s_ms=_hangover_per_s_ms(cfg),
     )
     source = wav_chunks(args.voice_file, realtime=True) if args.voice_file else mic_chunks()
     out(f"voice: {'file ' + args.voice_file if args.voice_file else 'microphone'} -> VAD -> {stt.name}")
@@ -1466,6 +1585,8 @@ def cmd_run(args) -> int:
         if local_speech.is_local(cfg.stt) and (why := local_speech.problem(cfg.stt)):
             print(f"error: {why}", file=sys.stderr)
             return 2
+        if cfg.stt_language and (report := _voice_language_report(cfg)) and report[1]:
+            print(*report, file=sys.stderr)
     if args.live:
         if split_spec(cfg.provider)[0] == "fake":
             print(
@@ -1705,7 +1826,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("run", help="run the agent loop")
     common(r)
-    r.add_argument("--provider", help="vendor:model, e.g. openrouter:anthropic/claude-haiku-5.5")
+    r.add_argument("--provider", help="vendor:model, e.g. openrouter:openai/gpt-6.1-terra")
     r.add_argument(
         "--decider",
         help="local | openai:gpt-6-luna | gemini-decision[:gemini-decision-2] | structured:<provider> | jev | nemotron",
@@ -1723,6 +1844,12 @@ def build_parser() -> argparse.ArgumentParser:
         f"whisper-local to keep the audio on {THIS_COMPUTER} (setup: the README section Voice that stays on your Mac)",
     )
     r.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
+    r.add_argument(
+        "--voice-hangover",
+        choices=("adaptive", "fixed"),
+        help="--voice end of speech: adaptive (default; waits longer after longer speech, up to 2.5 s) or fixed "
+        "(500 ms of silence, as before)",
+    )
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
@@ -1791,8 +1918,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--allow-remote",
         action="store_true",
-        help="allow a non-loopback --host. The brain has no login for other machines; only use on a trusted "
-        "network (FREEFALL_ALLOW_REMOTE_WS=1 in the environment does the same)",
+        help="allow a non-loopback --host on a trusted network. Needs FREEFALL_MCP_TOKEN (32+ printable ASCII "
+        "characters): every client must send it as Authorization: Bearer <token> "
+        "(FREEFALL_ALLOW_REMOTE_WS=1 in the environment does the same as this flag). Freefall's own clients do "
+        "not send the token yet, so reach a remote brain through an SSH tunnel to its loopback port",
     )
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
@@ -2018,8 +2147,11 @@ def serve_notes(cfg: Config) -> list[str]:
         except LocalURLError as exc:
             reason = setting_detail(str(exc), cfg.base_url_unchecked(LOCAL_VENDOR))
             notes.append(f"speech-to-text {cfg.stt} is refused: {reason}")
-    if cfg.stt_language:
-        notes.append(f"spoken language: {language_name(cfg.stt_language)} ({cfg.stt_language})")
+    if report := _voice_language_report(cfg):
+        description, advice = report
+        notes.append(f"{description} {advice}" if advice else f"{cfg.stt} is selected. {description}")
+    elif spoken := language_name(cfg.stt_language):
+        notes.append(f"spoken language: {spoken} ({cfg.stt_language})")
     return notes
 
 
@@ -2182,6 +2314,8 @@ def cmd_serve(args):
 
     if remote_warning:
         print(f"warning: {remote_warning}", file=sys.stderr, flush=True)
+    if notice := gate_profile_notice(cfg):
+        print(notice, file=sys.stderr, flush=True)  # only off main: main's output is unchanged
 
     def listening():
         # Printed only once the port is bound: a port already in use used to
